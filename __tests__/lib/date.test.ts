@@ -2,9 +2,11 @@
 import { getNYDate, isMarketOpen, getMarketStatus } from '@/lib/date'
 
 describe('getNYDate', () => {
-  it('returns YYYY-MM-DD format', () => {
+  it('returns YYYY-MM-DD format with correct date value', () => {
+    // 2026-06-16T15:00:00Z = 2026-06-16T11:00:00 EDT
     const result = getNYDate(new Date('2026-06-16T15:00:00Z'))
     expect(result).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(result).toBe('2026-06-16')
   })
 
   it('converts UTC to New York (EDT = UTC-4): 2am UTC = prev day 10pm NY', () => {
@@ -34,9 +36,14 @@ describe('isMarketOpen', () => {
     expect(isMarketOpen(new Date('2026-06-16T13:29:00Z'))).toBe(false)
   })
 
-  it('returns true at 10:00am NY time (market open)', () => {
-    // 2026-06-16 Tuesday. 10:00am EDT = 14:00 UTC
-    expect(isMarketOpen(new Date('2026-06-16T14:00:00Z'))).toBe(true)
+  it('returns true at exactly 9:30am NY time (open boundary)', () => {
+    // 2026-06-16 Tuesday. 9:30am EDT = 13:30 UTC
+    expect(isMarketOpen(new Date('2026-06-16T13:30:00Z'))).toBe(true)
+  })
+
+  it('returns true at 3:59pm NY time (last minute open)', () => {
+    // 2026-06-16 Tuesday. 3:59pm EDT = 19:59 UTC
+    expect(isMarketOpen(new Date('2026-06-16T19:59:00Z'))).toBe(true)
   })
 
   it('returns false at 4:00pm NY time (market closed)', () => {
