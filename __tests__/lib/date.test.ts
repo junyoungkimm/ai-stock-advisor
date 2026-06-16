@@ -31,6 +31,26 @@ describe('isMarketOpen', () => {
     expect(isMarketOpen(new Date('2026-01-01T15:00:00Z'))).toBe(false)
   })
 
+  it('returns false on Juneteenth 2026-06-19', () => {
+    // 2026-06-19T14:00:00Z = 2026-06-19T10:00:00 EDT
+    expect(isMarketOpen(new Date('2026-06-19T14:00:00Z'))).toBe(false)
+  })
+
+  it('returns false on Juneteenth observed 2027-06-18 (Sat→Fri)', () => {
+    // 2027-06-18T14:00:00Z = 2027-06-18T10:00:00 EDT
+    expect(isMarketOpen(new Date('2027-06-18T14:00:00Z'))).toBe(false)
+  })
+
+  it('returns false after 1pm on Black Friday 2026-11-27 (early close)', () => {
+    // 2026-11-27T18:00:00Z = 2026-11-27T13:00:00 EST (UTC-5)
+    expect(isMarketOpen(new Date('2026-11-27T18:00:00Z'))).toBe(false)
+  })
+
+  it('returns true at 12:59pm on Black Friday 2026-11-27 (still open)', () => {
+    // 2026-11-27T17:59:00Z = 2026-11-27T12:59:00 EST
+    expect(isMarketOpen(new Date('2026-11-27T17:59:00Z'))).toBe(true)
+  })
+
   it('returns false at 9:29am NY time (before open)', () => {
     // 2026-06-16 Tuesday. 9:29am EDT = 13:29 UTC
     expect(isMarketOpen(new Date('2026-06-16T13:29:00Z'))).toBe(false)
