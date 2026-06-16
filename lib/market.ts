@@ -40,25 +40,32 @@ export function buildVixInstruction(vix: number): string {
   return '극단적 공포 구간: 시가총액 $100B 이상 우량 대형주 역추세 매수 기회 위주로 추천하라'
 }
 
+type FearGreedLabel = 'Extreme Fear' | 'Fear' | 'Neutral' | 'Greed' | 'Extreme Greed' | 'Unknown'
+
+interface QuoteResult {
+  symbol: string
+  regularMarketPrice?: number
+  regularMarketChangePercent?: number
+}
+
 export function getNextEvent(
   dates: string[]
 ): { date: string; daysUntil: number } | null {
-  const now = Date.now()
+  const todayNY = getNYDate()
   const future = dates
+    .filter(date => date >= todayNY)
     .map(date => {
-      const daysUntil = Math.ceil(
-        (new Date(date).getTime() - now) / (1000 * 60 * 60 * 24)
-      )
+      const ms = new Date(date).getTime() - new Date(todayNY).getTime()
+      const daysUntil = Math.ceil(ms / (1000 * 60 * 60 * 24))
       return { date, daysUntil }
     })
-    .filter(d => d.daysUntil >= 0)
     .sort((a, b) => a.daysUntil - b.daysUntil)
   return future[0] ?? null
 }
 
 export interface SectorData {
   ticker: string
-  weekReturn: number
+  dayReturn: number
 }
 
 export interface MarketData {
@@ -66,7 +73,7 @@ export interface MarketData {
   vixLabel: string
   vixInstruction: string
   fearGreed: number
-  fearGreedLabel: string
+  fearGreedLabel: FearGreedLabel
   spy1wReturn: number
   dxy: number
   wti: number
@@ -89,18 +96,24 @@ export async function fetchMarketData(): Promise<MarketData> {
   ])
 
   // quotes is QuoteResponseObject: Record<string, Quote>
-  const bySymbol = quotes as Record<string, any>
+  const bySymbol = quotes as Record<string, QuoteResult>
 
-  const fgJson = await fgRes.json()
+  if (!fgRes.ok) {
+    throw new Error(`Fear&Greed API error: ${fgRes.status}`)
+  }
+  const fgJson = await fgRes.json() as { data?: Array<{ value: string; value_classification: string }> }
+  if (!Array.isArray(fgJson.data) || !fgJson.data[0]) {
+    throw new Error('Unexpected Fear&Greed API response shape')
+  }
   const fearGreed = Number(fgJson.data[0].value)
-  const fearGreedLabel: string = fgJson.data[0].value_classification
+  const fearGreedLabel: FearGreedLabel = (fgJson.data[0].value_classification as FearGreedLabel) ?? 'Unknown'
 
   const sectors: SectorData[] = SECTOR_ETFS.map(ticker => ({
     ticker,
-    weekReturn: bySymbol[ticker]?.regularMarketChangePercent ?? 0,
+    dayReturn: bySymbol[ticker]?.regularMarketChangePercent ?? 0,
   }))
   const topSectors = [...sectors]
-    .sort((a, b) => b.weekReturn - a.weekReturn)
+    .sort((a, b) => b.dayReturn - a.dayReturn)
     .slice(0, 3)
 
   const vix = bySymbol['^VIX']?.regularMarketPrice ?? 0
