@@ -40,6 +40,7 @@ describe('runBatchFilter', () => {
     const mockInstance = {
       quote: jest.fn().mockResolvedValue(quotes),
     }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mockYfConstructor.mockImplementation(() => mockInstance as any)
   }
 

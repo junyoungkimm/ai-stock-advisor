@@ -167,8 +167,13 @@ export async function collectCandidates(
   const yf = new YahooFinance()
 
   // Fetch SPY candles once for relative strength calculation
-  await sleep(1000)
-  const spyCandle = await finnhubCandle('SPY', 400)
+  let spyCandle: FinnhubCandle = { c: [], h: [], l: [], o: [], t: [], v: [], s: 'no_data' }
+  try {
+    await sleep(1000)
+    spyCandle = await finnhubCandle('SPY', 400)
+  } catch (err) {
+    console.error('[collectCandidates] SPY candle fetch failed, skipping relative strength:', err)
+  }
 
   const results: CandidateDetail[] = []
 

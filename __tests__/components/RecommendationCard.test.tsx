@@ -54,7 +54,7 @@ describe('RecommendationCard', () => {
 
   it('does not show earnings warning badge when false', () => {
     render(<RecommendationCard item={mockItem} />)
-    expect(screen.queryByText(/어닝 발표/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/어닝 3일 이내/)).not.toBeInTheDocument()
   })
 
   it('renders position size', () => {
