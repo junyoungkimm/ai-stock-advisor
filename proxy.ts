@@ -1,28 +1,39 @@
-import { createHmac } from 'crypto'
+// proxy.ts
+import { Redis } from '@upstash/redis'
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
-function isValidSession(cookieValue: string | undefined): boolean {
-  if (!cookieValue || !process.env.APP_PASSWORD) return false
-  const expected = createHmac('sha256', process.env.APP_PASSWORD).update('session').digest('hex')
-  return cookieValue === expected
+async function isValidSession(token: string | undefined): Promise<boolean> {
+  if (!token || !process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
+    return false
+  }
+  const redis = new Redis({
+    url: process.env.UPSTASH_REDIS_REST_URL,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN,
+  })
+  const exists = await redis.exists(`session:${token}`)
+  return exists === 1
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
-  const session = request.cookies.get('session')
+  const sessionToken = request.cookies.get('session')?.value
 
   const isPublic =
     pathname === '/login' ||
     pathname.startsWith('/api/auth') ||
     pathname.startsWith('/_next') ||
-    pathname === '/favicon.ico'
+    pathname === '/favicon.ico' ||
+    pathname === '/robots.txt' ||
+    pathname === '/sitemap.xml'
 
-  if (!isValidSession(session?.value) && !isPublic) {
+  const valid = await isValidSession(sessionToken)
+
+  if (!valid && !isPublic) {
     return NextResponse.redirect(new URL('/login', request.url))
   }
 
-  if (isValidSession(session?.value) && pathname === '/login') {
+  if (valid && pathname === '/login') {
     return NextResponse.redirect(new URL('/', request.url))
   }
 
