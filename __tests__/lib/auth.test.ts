@@ -56,6 +56,6 @@ describe('DELETE /api/auth', () => {
     const res = await DELETE()
     expect(res.status).toBe(200)
     const setCookie = res.headers.get('set-cookie')
-    expect(setCookie).toContain('session=')
+    expect(setCookie).toMatch(/Max-Age=0|expires=.*1970/i)
   })
 })
