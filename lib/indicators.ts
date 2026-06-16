@@ -50,7 +50,7 @@ export function calcMACD(closes: number[]): {
   signal: number
   histogram: number
 } {
-  if (closes.length < 35) return { macd: 0, signal: 0, histogram: 0 }
+  if (closes.length < 34) return { macd: 0, signal: 0, histogram: 0 }
 
   const ema12 = ema(closes, 12) // length = closes.length - 11
   const ema26 = ema(closes, 26) // length = closes.length - 25
@@ -111,8 +111,10 @@ export function calcOBV(
 
   const recent = obv[obv.length - 1]
   const past = obv[obv.length - 6]
-  if (recent > past * 1.02) return 'rising'
-  if (recent < past * 0.98) return 'falling'
+  const delta = recent - past
+  const baseline = Math.abs(past) || 1
+  if (delta > baseline * 0.02) return 'rising'
+  if (delta < -baseline * 0.02) return 'falling'
   return 'neutral'
 }
 
@@ -133,5 +135,11 @@ export function calcATR(
     )
     trs.push(tr)
   }
-  return trs.slice(-period).reduce((a, b) => a + b, 0) / period
+
+  // Wilder smoothing: seed with first period SMA, then rolling
+  let atr = trs.slice(0, period).reduce((a, b) => a + b, 0) / period
+  for (let i = period; i < trs.length; i++) {
+    atr = (atr * (period - 1) + trs[i]) / period
+  }
+  return atr
 }
