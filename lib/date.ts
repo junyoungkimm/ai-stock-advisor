@@ -39,7 +39,7 @@ export function isMarketOpen(date: Date = new Date()): boolean {
 
 export function getMarketStatus(date: Date = new Date()): {
   isOpen: boolean
-  label: string
+  label: '장 중' | '장 마감'
 } {
   const open = isMarketOpen(date)
   return { isOpen: open, label: open ? '장 중' : '장 마감' }
