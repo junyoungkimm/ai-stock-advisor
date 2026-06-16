@@ -1,0 +1,153 @@
+import redis from '@/lib/redis'
+import { getNYDate } from '@/lib/date'
+import { getMarketDataCached } from '@/lib/market'
+import { runBatchFilter } from '@/lib/filter'
+import { collectCandidates } from '@/lib/collectCandidates'
+import { getGeminiRecommendations } from '@/lib/gemini'
+import { calcPositionSize, type HistoryRecord } from '@/lib/positionSize'
+
+// ─── Public Types ────────────────────────────────────────────────────────────
+
+export interface RecommendItem {
+  ticker: string
+  shortName: string
+  currentPrice: number
+  action: 'BUY'
+  reason: string
+  confidence: number
+  sector: string
+  earningsWarning: boolean
+  volumeSurge: boolean // volumeRatio >= 2
+  positionSizePct: number
+}
+
+export interface RecommendationResult {
+  items: RecommendItem[]
+  generatedAt: string
+}
+
+export interface HistoryEntry {
+  ticker: string
+  price: number
+  confidence: number
+  action: 'BUY'
+  reason: string
+}
+
+export type StreamEvent =
+  | { type: 'progress'; step: string }
+  | { type: 'result'; data: RecommendationResult }
+  | { type: 'cached'; data: RecommendationResult }
+  | { type: 'no_candidates' }
+  | { type: 'error'; message: string }
+  | { type: 'done' }
+
+// ─── Redis Keys ──────────────────────────────────────────────────────────────
+
+function cacheKey(date: string) { return `cache:recommend:${date}` }
+function historyKey(date: string) { return `history:${date}` }
+
+// ─── History Helper ──────────────────────────────────────────────────────────
+
+async function loadHistory(): Promise<HistoryRecord[]> {
+  // Gather all history entries across dates for position sizing
+  // Simple approach: scan the last 90 days of history keys
+  const records: HistoryRecord[] = []
+  const today = new Date()
+  for (let i = 0; i < 90; i++) {
+    const d = new Date(today)
+    d.setDate(d.getDate() - i)
+    const dateStr = getNYDate(d)
+    const entries = await redis.get<HistoryEntry[]>(historyKey(dateStr))
+    if (entries) {
+      for (const e of entries) {
+        records.push({ ticker: e.ticker, price: e.price, confidence: e.confidence })
+      }
+    }
+  }
+  return records
+}
+
+// ─── Main Pipeline ───────────────────────────────────────────────────────────
+
+export async function runRecommendPipeline(
+  emit: (event: StreamEvent) => void
+): Promise<void> {
+  const todayNY = getNYDate()
+
+  // 1. Check cache
+  const cached = await redis.get<RecommendationResult>(cacheKey(todayNY))
+  if (cached) {
+    emit({ type: 'cached', data: cached })
+    return
+  }
+
+  // 2. Market data (already cached 30 min by getMarketDataCached)
+  emit({ type: 'progress', step: '시장 환경 분석 중' })
+  const marketData = await getMarketDataCached()
+
+  // 3. Stage 1: batch filter
+  emit({ type: 'progress', step: '후보 종목 필터링 중' })
+  const filterCandidates = await runBatchFilter()
+
+  if (filterCandidates.length === 0) {
+    emit({ type: 'no_candidates' })
+    return
+  }
+
+  // 4. Stage 2: deep data collection
+  emit({ type: 'progress', step: `${filterCandidates.length}개 종목 상세 분석 중` })
+  const candidates = await collectCandidates(filterCandidates)
+
+  if (candidates.length === 0) {
+    emit({ type: 'no_candidates' })
+    return
+  }
+
+  // 5. Gemini recommendation
+  emit({ type: 'progress', step: 'AI 분석 중' })
+  const geminiOutput = await getGeminiRecommendations(marketData, candidates)
+
+  // 6. Position sizing
+  const historyRecords = await loadHistory()
+
+  const candidateMap = new Map(candidates.map(c => [c.ticker, c]))
+
+  const items: RecommendItem[] = geminiOutput.recommendations.map(rec => {
+    const candidate = candidateMap.get(rec.ticker)
+    const positionSizePct = calcPositionSize(rec.confidence, historyRecords)
+
+    return {
+      ticker: rec.ticker,
+      shortName: candidate?.shortName ?? rec.ticker,
+      currentPrice: candidate?.currentPrice ?? 0,
+      action: 'BUY',
+      reason: rec.reason,
+      confidence: rec.confidence,
+      sector: rec.sector,
+      earningsWarning: rec.earnings_warning,
+      volumeSurge: (candidate?.volumeRatio ?? 0) >= 2,
+      positionSizePct,
+    }
+  })
+
+  const result: RecommendationResult = {
+    items,
+    generatedAt: new Date().toISOString(),
+  }
+
+  // 7. Save history
+  const historyEntries: HistoryEntry[] = items.map(item => ({
+    ticker: item.ticker,
+    price: item.currentPrice,
+    confidence: item.confidence,
+    action: 'BUY',
+    reason: item.reason,
+  }))
+  await redis.set(historyKey(todayNY), historyEntries)
+
+  // 8. Cache result (1 hour TTL)
+  await redis.set(cacheKey(todayNY), result, { ex: 60 * 60 })
+
+  emit({ type: 'result', data: result })
+}
