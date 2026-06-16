@@ -1,0 +1,136 @@
+// lib/market.ts
+import YahooFinance from 'yahoo-finance2'
+import redis from '@/lib/redis'
+import { getNYDate } from '@/lib/date'
+
+export const SECTOR_ETFS = [
+  'XLK', 'XLV', 'XLF', 'XLE', 'XLI',
+  'XLY', 'XLP', 'XLU', 'XLB', 'XLRE', 'XLC',
+]
+
+const MARKET_SYMBOLS = [
+  '^VIX', 'SPY', 'QQQ', 'DX=F', 'CL=F', '^TNX', 'USDKRW=X',
+  ...SECTOR_ETFS,
+]
+
+// FOMC 2026 meeting end dates. Update annually.
+const FOMC_DATES = [
+  '2026-01-28', '2026-03-18', '2026-04-29', '2026-06-10',
+  '2026-07-29', '2026-09-16', '2026-10-28', '2026-12-09',
+]
+
+// CPI release dates 2026 (BLS). Update annually.
+const CPI_DATES = [
+  '2026-01-14', '2026-02-11', '2026-03-11', '2026-04-10',
+  '2026-05-13', '2026-06-10', '2026-07-14', '2026-08-12',
+  '2026-09-11', '2026-10-14', '2026-11-12', '2026-12-11',
+]
+
+export function getVixLabel(vix: number): string {
+  if (vix < 20) return '안정'
+  if (vix < 30) return '주의'
+  if (vix < 40) return '위험'
+  return '극단적 공포'
+}
+
+export function buildVixInstruction(vix: number): string {
+  if (vix < 20) return '일반 전략: 성장주/모멘텀주 중심으로 추천하라'
+  if (vix < 30) return '변동성 주의 구간: 리스크 관리를 강화하고 방어적 종목도 고려하라'
+  if (vix < 40) return '고변동성 위험 구간: 방어주(XLU/XLV/XLP 섹터) 종목을 추천 목록 절반 이상 포함하라'
+  return '극단적 공포 구간: 시가총액 $100B 이상 우량 대형주 역추세 매수 기회 위주로 추천하라'
+}
+
+export function getNextEvent(
+  dates: string[]
+): { date: string; daysUntil: number } | null {
+  const now = Date.now()
+  const future = dates
+    .map(date => {
+      const daysUntil = Math.ceil(
+        (new Date(date).getTime() - now) / (1000 * 60 * 60 * 24)
+      )
+      return { date, daysUntil }
+    })
+    .filter(d => d.daysUntil >= 0)
+    .sort((a, b) => a.daysUntil - b.daysUntil)
+  return future[0] ?? null
+}
+
+export interface SectorData {
+  ticker: string
+  weekReturn: number
+}
+
+export interface MarketData {
+  vix: number
+  vixLabel: string
+  vixInstruction: string
+  fearGreed: number
+  fearGreedLabel: string
+  spy1wReturn: number
+  dxy: number
+  wti: number
+  tnx: number
+  usdkrw: number
+  sectors: SectorData[]
+  topSectors: SectorData[]
+  nextFomc: { date: string; daysUntil: number } | null
+  nextCpi: { date: string; daysUntil: number } | null
+  fetchedAt: string
+}
+
+export async function fetchMarketData(): Promise<MarketData> {
+  // yahoo-finance2 v3 requires instantiation — static methods are deprecated and typed as `never`
+  const yf = new YahooFinance()
+
+  const [quotes, fgRes] = await Promise.all([
+    yf.quote(MARKET_SYMBOLS, { return: 'object' }),
+    fetch('https://api.alternative.me/fng/', { cache: 'no-store' }),
+  ])
+
+  // quotes is QuoteResponseObject: Record<string, Quote>
+  const bySymbol = quotes as Record<string, any>
+
+  const fgJson = await fgRes.json()
+  const fearGreed = Number(fgJson.data[0].value)
+  const fearGreedLabel: string = fgJson.data[0].value_classification
+
+  const sectors: SectorData[] = SECTOR_ETFS.map(ticker => ({
+    ticker,
+    weekReturn: bySymbol[ticker]?.regularMarketChangePercent ?? 0,
+  }))
+  const topSectors = [...sectors]
+    .sort((a, b) => b.weekReturn - a.weekReturn)
+    .slice(0, 3)
+
+  const vix = bySymbol['^VIX']?.regularMarketPrice ?? 0
+
+  return {
+    vix,
+    vixLabel: getVixLabel(vix),
+    vixInstruction: buildVixInstruction(vix),
+    fearGreed,
+    fearGreedLabel,
+    spy1wReturn: bySymbol['SPY']?.regularMarketChangePercent ?? 0,
+    dxy: bySymbol['DX=F']?.regularMarketPrice ?? 0,
+    wti: bySymbol['CL=F']?.regularMarketPrice ?? 0,
+    tnx: bySymbol['^TNX']?.regularMarketPrice ?? 0,
+    usdkrw: bySymbol['USDKRW=X']?.regularMarketPrice ?? 0,
+    sectors,
+    topSectors,
+    nextFomc: getNextEvent(FOMC_DATES),
+    nextCpi: getNextEvent(CPI_DATES),
+    fetchedAt: new Date().toISOString(),
+  }
+}
+
+export async function getMarketDataCached(): Promise<MarketData> {
+  const cacheKey = `cache:market:${getNYDate()}`
+
+  const cached = await redis.get<MarketData>(cacheKey)
+  if (cached) return cached
+
+  const data = await fetchMarketData()
+  await redis.set(cacheKey, data, { ex: 60 * 30 }) // 30 min TTL
+  return data
+}
