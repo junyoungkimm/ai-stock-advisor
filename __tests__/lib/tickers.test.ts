@@ -29,4 +29,15 @@ describe('getTickers', () => {
     const t = getTickers()
     expect(new Set(t).size).toBe(t.length)
   })
+
+  it('is sorted alphabetically', () => {
+    const t = getTickers()
+    expect(t).toEqual([...t].sort())
+  })
+
+  it('returns a copy (mutation-safe)', () => {
+    const t1 = getTickers()
+    t1.push('FAKE')
+    expect(getTickers()).not.toContain('FAKE')
+  })
 })
