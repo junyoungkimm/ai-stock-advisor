@@ -17,24 +17,30 @@ async function isValidSession(token: string | undefined): Promise<boolean> {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
-  const sessionToken = request.cookies.get('session')?.value
 
-  const isPublic =
-    pathname === '/login' ||
+  // These routes never need Redis — pass through immediately
+  const skipAuth =
     pathname.startsWith('/api/auth') ||
     pathname.startsWith('/_next') ||
     pathname === '/favicon.ico' ||
     pathname === '/robots.txt' ||
     pathname === '/sitemap.xml'
 
+  if (skipAuth) return NextResponse.next()
+
+  // All other routes need session validation
+  const sessionToken = request.cookies.get('session')?.value
   const valid = await isValidSession(sessionToken)
 
-  if (!valid && !isPublic) {
-    return NextResponse.redirect(new URL('/login', request.url))
+  if (pathname === '/login') {
+    // Redirect authenticated users away from login
+    if (valid) return NextResponse.redirect(new URL('/', request.url))
+    return NextResponse.next()
   }
 
-  if (valid && pathname === '/login') {
-    return NextResponse.redirect(new URL('/', request.url))
+  // Protected routes — require valid session
+  if (!valid) {
+    return NextResponse.redirect(new URL('/login', request.url))
   }
 
   return NextResponse.next()

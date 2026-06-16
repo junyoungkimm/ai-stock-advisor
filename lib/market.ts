@@ -74,7 +74,7 @@ export interface MarketData {
   vixInstruction: string
   fearGreed: number
   fearGreedLabel: FearGreedLabel
-  spy1wReturn: number
+  spyDayReturn: number
   dxy: number
   wti: number
   tnx: number
@@ -98,6 +98,16 @@ export async function fetchMarketData(): Promise<MarketData> {
   // quotes is QuoteResponseObject: Record<string, Quote>
   const bySymbol = quotes as Record<string, QuoteResult>
 
+  const vixPrice = bySymbol['^VIX']?.regularMarketPrice
+  const spyChange = bySymbol['SPY']?.regularMarketChangePercent
+
+  if (vixPrice === undefined || vixPrice === null) {
+    throw new Error('Yahoo Finance: missing critical market data (VIX)')
+  }
+  if (spyChange === undefined || spyChange === null) {
+    throw new Error('Yahoo Finance: missing critical market data (SPY)')
+  }
+
   if (!fgRes.ok) {
     throw new Error(`Fear&Greed API error: ${fgRes.status}`)
   }
@@ -106,6 +116,9 @@ export async function fetchMarketData(): Promise<MarketData> {
     throw new Error('Unexpected Fear&Greed API response shape')
   }
   const fearGreed = Number(fgJson.data[0].value)
+  if (isNaN(fearGreed)) {
+    throw new Error('Fear&Greed API: invalid value format')
+  }
   const fearGreedLabel: FearGreedLabel = (fgJson.data[0].value_classification as FearGreedLabel) ?? 'Unknown'
 
   const sectors: SectorData[] = SECTOR_ETFS.map(ticker => ({
@@ -116,7 +129,7 @@ export async function fetchMarketData(): Promise<MarketData> {
     .sort((a, b) => b.dayReturn - a.dayReturn)
     .slice(0, 3)
 
-  const vix = bySymbol['^VIX']?.regularMarketPrice ?? 0
+  const vix = vixPrice
 
   return {
     vix,
@@ -124,7 +137,7 @@ export async function fetchMarketData(): Promise<MarketData> {
     vixInstruction: buildVixInstruction(vix),
     fearGreed,
     fearGreedLabel,
-    spy1wReturn: bySymbol['SPY']?.regularMarketChangePercent ?? 0,
+    spyDayReturn: spyChange,
     dxy: bySymbol['DX=F']?.regularMarketPrice ?? 0,
     wti: bySymbol['CL=F']?.regularMarketPrice ?? 0,
     tnx: bySymbol['^TNX']?.regularMarketPrice ?? 0,
