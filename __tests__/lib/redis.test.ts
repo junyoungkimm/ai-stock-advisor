@@ -3,13 +3,24 @@ jest.mock('@upstash/redis', () => ({
     set: jest.fn().mockResolvedValue('OK'),
     get: jest.fn().mockResolvedValue(null),
     del: jest.fn().mockResolvedValue(1),
-    exists: jest.fn().mockResolvedValue(0),
   })),
 }))
 
-import redis from '@/lib/redis'
-
 describe('redis singleton', () => {
+  let redis: typeof import('@/lib/redis').default
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let RedisMock: jest.Mock
+
+  beforeAll(() => {
+    process.env.UPSTASH_REDIS_REST_URL = 'https://test.upstash.io'
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token'
+
+    jest.isolateModules(() => {
+      RedisMock = require('@upstash/redis').Redis
+      redis = require('@/lib/redis').default
+    })
+  })
+
   it('exports a set method', () => {
     expect(typeof redis.set).toBe('function')
   })
@@ -20,5 +31,13 @@ describe('redis singleton', () => {
 
   it('exports a del method', () => {
     expect(typeof redis.del).toBe('function')
+  })
+
+  it('constructs Redis with correct env var keys', () => {
+    expect(RedisMock).toHaveBeenCalledTimes(1)
+    expect(RedisMock).toHaveBeenCalledWith({
+      url: 'https://test.upstash.io',
+      token: 'test-token',
+    })
   })
 })
