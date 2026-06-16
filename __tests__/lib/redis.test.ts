@@ -8,7 +8,6 @@ jest.mock('@upstash/redis', () => ({
 
 describe('redis singleton', () => {
   let redis: typeof import('@/lib/redis').default
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let RedisMock: jest.Mock
 
   beforeAll(() => {
@@ -16,7 +15,9 @@ describe('redis singleton', () => {
     process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token'
 
     jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       RedisMock = require('@upstash/redis').Redis
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       redis = require('@/lib/redis').default
     })
   })
