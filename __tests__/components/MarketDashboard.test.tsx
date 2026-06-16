@@ -82,8 +82,20 @@ describe('MarketDashboard', () => {
   })
 
   it('shows extreme fear banner when VIX >= 40', () => {
-    const extremeData = { ...mockData, vix: 42, vixLabel: '극단적 공포' }
+    const extremeData: MarketData = { ...mockData, vix: 42, vixLabel: '극단적 공포' }
     render(<MarketDashboard data={extremeData} marketOpen={true} />)
     expect(screen.getByText(/극단적 공포/)).toBeInTheDocument()
+  })
+
+  it('shows VIX caution banner when 20 <= VIX < 30', () => {
+    const cautionData: MarketData = { ...mockData, vix: 25, vixLabel: '주의' }
+    render(<MarketDashboard data={cautionData} marketOpen={true} />)
+    expect(screen.getByText(/변동성 상승 구간/)).toBeInTheDocument()
+  })
+
+  it('does not show FOMC entry when nextFomc is null', () => {
+    const noFomcData: MarketData = { ...mockData, nextFomc: null }
+    render(<MarketDashboard data={noFomcData} marketOpen={true} />)
+    expect(screen.queryByText(/FOMC/)).not.toBeInTheDocument()
   })
 })
