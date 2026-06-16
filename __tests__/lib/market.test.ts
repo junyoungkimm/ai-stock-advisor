@@ -17,6 +17,7 @@ jest.mock('yahoo-finance2', () => ({
 }))
 
 import { getVixLabel, buildVixInstruction, getNextEvent } from '@/lib/market'
+import { getNYDate } from '@/lib/date'
 
 describe('getVixLabel', () => {
   it('returns 안정 for VIX < 20', () => {
@@ -70,11 +71,11 @@ describe('getNextEvent', () => {
   it('returns the nearest future date with correct daysUntil', () => {
     const tomorrow = new Date()
     tomorrow.setDate(tomorrow.getDate() + 1)
-    const tomorrowStr = tomorrow.toISOString().split('T')[0]
+    const tomorrowStr = getNYDate(tomorrow)
 
     const nextWeek = new Date()
     nextWeek.setDate(nextWeek.getDate() + 7)
-    const nextWeekStr = nextWeek.toISOString().split('T')[0]
+    const nextWeekStr = getNYDate(nextWeek)
 
     const result = getNextEvent([nextWeekStr, tomorrowStr])
     expect(result?.date).toBe(tomorrowStr)
