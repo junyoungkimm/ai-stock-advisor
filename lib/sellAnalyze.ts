@@ -239,7 +239,9 @@ export async function runSellAnalysisPipeline(
     }
   })
 
-  results.sort((a, b) => (a.action === 'SELL' && b.action !== 'SELL' ? -1 : 1))
+  results.sort((a, b) =>
+    a.action === b.action ? 0 : a.action === 'SELL' ? -1 : 1
+  )
 
   emit({ type: 'result', data: results })
   emit({ type: 'done' })
