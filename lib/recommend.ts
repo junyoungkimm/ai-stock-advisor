@@ -98,7 +98,7 @@ export async function runRecommendPipeline(
   emit({ type: 'progress', step: '시장 환경 분석 중' })
   const marketData = await getMarketDataCached()
 
-  // 3. Stage 1: batch filter
+  // 4. Stage 1: batch filter
   emit({ type: 'progress', step: '후보 종목 필터링 중' })
   const filterCandidates = await runBatchFilter()
 
@@ -107,7 +107,7 @@ export async function runRecommendPipeline(
     return
   }
 
-  // 4. Stage 2: deep data collection
+  // 5. Stage 2: deep data collection
   emit({ type: 'progress', step: `${filterCandidates.length}개 종목 상세 분석 중` })
   const candidates = await collectCandidates(filterCandidates)
 
@@ -116,11 +116,11 @@ export async function runRecommendPipeline(
     return
   }
 
-  // 5. Gemini recommendation
+  // 6. Gemini recommendation
   emit({ type: 'progress', step: 'AI 분석 중' })
   const geminiOutput = await getGeminiRecommendations(marketData, candidates)
 
-  // 6. Position sizing
+  // 7. Position sizing
   const historyRecords = await loadHistory()
 
   const candidateMap = new Map(candidates.map(c => [c.ticker, c]))
@@ -148,7 +148,7 @@ export async function runRecommendPipeline(
     generatedAt: new Date().toISOString(),
   }
 
-  // 7. Save history
+  // 8. Save history
   const historyEntries: HistoryEntry[] = items.map(item => ({
     ticker: item.ticker,
     price: item.currentPrice,
@@ -158,7 +158,7 @@ export async function runRecommendPipeline(
   }))
   await redis.set(historyKey(todayNY), historyEntries)
 
-  // 8. Cache result (1 hour TTL)
+  // 9. Cache result (1 hour TTL)
   await redis.set(cacheKey(todayNY), result, { ex: 60 * 60 })
 
   emit({ type: 'result', data: result })
