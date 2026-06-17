@@ -1,8 +1,7 @@
 // lib/collectCandidates.ts
 import YahooFinance from 'yahoo-finance2'
 import {
-  finnhubCandle, finnhubNews, sleep,
-  type FinnhubCandle,
+  finnhubNews, sleep,
 } from '@/lib/finnhub'
 import {
   calcRSI, calcMACD, calcBollingerBands,
@@ -55,16 +54,19 @@ export interface CandidateDetail extends FilterCandidate {
   epsSurprisePct: number | null // most recent quarter
 }
 
-function calcTechnicals(candle: FinnhubCandle, spyCandle: FinnhubCandle): TechnicalData {
-  const { c: closes, h: highs, l: lows, v: volumes } = candle
+function calcTechnicals(
+  closes: number[],
+  highs: number[],
+  lows: number[],
+  volumes: number[],
+  spyCloses: number[],
+): TechnicalData {
   const { macd, signal, histogram } = calcMACD(closes)
   const bb = calcBollingerBands(closes)
-  // 3-month return: ~63 trading days back
   const i63 = Math.max(0, closes.length - 64)
   const stockReturn = closes.length > 1
     ? ((closes[closes.length - 1] - closes[i63]) / closes[i63]) * 100
     : 0
-  const { c: spyCloses } = spyCandle
   const s63 = Math.max(0, spyCloses.length - 64)
   const spyReturn = spyCloses.length > 1
     ? ((spyCloses[spyCloses.length - 1] - spyCloses[s63]) / spyCloses[s63]) * 100
@@ -166,29 +168,38 @@ export async function collectCandidates(
 ): Promise<CandidateDetail[]> {
   const yf = new YahooFinance()
 
-  // Fetch SPY candles once for relative strength calculation
-  let spyCandle: FinnhubCandle = { c: [], h: [], l: [], o: [], t: [], v: [], s: 'no_data' }
+  // Fetch SPY history once for relative strength calculation
+  let spyCloses: number[] = []
   try {
-    await sleep(1000)
-    spyCandle = await finnhubCandle('SPY', 400)
+    const spyHistory = await yf.historical('SPY', {
+      period1: (() => { const d = new Date(); d.setFullYear(d.getFullYear() - 2); return d.toISOString().slice(0, 10) })(),
+      period2: new Date().toISOString().slice(0, 10),
+      interval: '1d',
+    })
+    spyCloses = spyHistory.map(r => r.close).filter((v): v is number => v != null)
   } catch (err) {
-    console.error('[collectCandidates] SPY candle fetch failed, skipping relative strength:', err)
+    console.error('[collectCandidates] SPY history fetch failed, skipping relative strength:', err)
   }
 
   const results: CandidateDetail[] = []
 
   for (const candidate of candidates) {
     try {
-      await sleep(1000)
-      const candle = await finnhubCandle(candidate.ticker, 400)
-      await sleep(1000)
+      const period1 = (() => { const d = new Date(); d.setFullYear(d.getFullYear() - 2); return d.toISOString().slice(0, 10) })()
+      const period2 = new Date().toISOString().slice(0, 10)
+      const history = await yf.historical(candidate.ticker, { period1, period2, interval: '1d' })
+      const closes = history.map(r => r.close).filter((v): v is number => v != null)
+      const highs = history.map(r => r.high).filter((v): v is number => v != null)
+      const lows = history.map(r => r.low).filter((v): v is number => v != null)
+      const volumes = history.map(r => r.volume).filter((v): v is number => v != null)
+
       const news = await finnhubNews(candidate.ticker, 7)
+      await sleep(1000)
 
       let technicals: TechnicalData
-      if (candle.s === 'ok' && candle.c.length >= 15) {
-        technicals = calcTechnicals(candle, spyCandle.s === 'ok' ? spyCandle : { c: [], h: [], l: [], o: [], t: [], v: [], s: 'no_data' })
+      if (closes.length >= 15) {
+        technicals = calcTechnicals(closes, highs, lows, volumes, spyCloses)
       } else {
-        // Fallback: defaults if candle data unavailable
         technicals = {
           rsi: 50, macdLine: 0, macdSignal: 0, macdHistogram: 0,
           bollingerUpper: candidate.currentPrice, bollingerMiddle: candidate.currentPrice,
