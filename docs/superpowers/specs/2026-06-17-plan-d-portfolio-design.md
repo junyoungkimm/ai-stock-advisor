@@ -17,7 +17,7 @@
 /portfolio (클라이언트 컴포넌트)
     ↓ fetch
 /api/portfolio        (CRUD REST)    → lib/portfolio.ts   → Redis `portfolio` 키
-/api/portfolio/prices (가격 조회)    → yahoo-finance2 + USDKRW=X
+/api/portfolio/prices (가격 조회)    → yahoo-finance2 병렬 + USDKRW=X
 /api/sell-analyze     (SSE 스트리밍) → lib/sellAnalyze.ts → Finnhub + Gemini
 ```
 
@@ -25,6 +25,12 @@
 - 매도 분석 결과는 캐시 없음 — 매번 새로 분석 (실시간성 중요, 보유 종목 변경 가능)
 - 종목 추가 시 `shortName`은 yahoo-finance2 `quoteSummary`로 서버에서 조회
 - `lib/sellAnalyze.ts`는 Finnhub + Gemini만 사용. yahoo-finance2는 `lib/portfolio.ts`(shortName 조회)와 `/api/portfolio/prices`(현재가·배당락일·환율)에서만 사용
+
+### 현재가 일관성
+
+- 테이블 현재가: `/api/portfolio/prices` (yahoo-finance2) — 페이지 진입 시 + 새로고침 버튼으로 갱신
+- 매도 분석 현재가: `/api/sell-analyze` 내 Finnhub `quote` — 분석 시점 기준
+- alertTriggered 체크는 Finnhub 기준 현재가로 수행. 두 소스 간 소폭 차이는 허용 (모두 실시간 시세)
 
 ### Finnhub Rate Limit 전략
 
@@ -72,7 +78,7 @@ interface SellAnalysisItem {
   action: 'SELL' | 'HOLD'
   reason: string                                 // 2~3줄
   rsi: number | null                             // null = Finnhub candle 없음
-  macdSignal: 'bullish' | 'bearish' | null       // null = 데이터 없음. bullish = MACD > signal line
+  macdSignal: 'bullish' | 'bearish' | null       // null = 데이터 없음. bullish = MACD histogram > 0
   alertTriggered: 'target' | 'stopLoss' | null  // Gemini 분석 전 현재가 체크 결과
 }
 ```
@@ -81,6 +87,8 @@ interface SellAnalysisItem {
 
 **`alertTriggered` 진실 공급원:** Gemini 분석 전 서버에서 계산해 `SellAnalysisItem`에 포함. SSE `type: 'alert'` 이벤트는 클라이언트가 즉시 브라우저 알림을 표시하기 위한 조기 신호이며, 최종 `result`의 `alertTriggered`와 동일한 값. 클라이언트는 `result` 수신 후 `alertTriggered`를 UI 렌더링에 사용.
 
+**`alertTriggered` UI 표시:** 카드에 "⚠️ 목표가 도달 — Gemini 판단 참고" 또는 "⚠️ 손절가 도달 — Gemini 판단 참고"로 표시. 자동 매도 신호가 아님을 명확히.
+
 ### GeminiSellOutput
 
 ```ts
@@ -88,6 +96,10 @@ interface GeminiSellOutput {
   results: { ticker: string; action: 'SELL' | 'HOLD'; reason: string }[]
 }
 ```
+
+**Gemini 응답 처리 규칙:**
+- JSON 파싱 실패 시: 전체 종목 `action: 'HOLD'`, `reason: 'AI 분석 실패'`로 기본값 처리
+- 누락 티커(입력 N개 중 M개만 반환) 시: 누락 티커는 `action: 'HOLD'`, `reason: '분석 결과 없음'`으로 기본값 처리
 
 Gemini 응답 파싱 후 `SellAnalysisItem[]`로 변환 시 `currentPrice`, `returnPct`, `rsi`, `macdSignal`, `alertTriggered`를 병합.
 
@@ -115,12 +127,16 @@ type SellStreamEvent =
 ---
 
 ### `GET /api/portfolio/prices`
-보유 종목 현재가 + 배당락일 + USD/KRW 환율 일괄 반환. 페이지 진입 시 1회 호출.
+보유 종목 현재가 + 배당락일 + USD/KRW 환율 일괄 반환. 페이지 진입 시 + "가격 새로고침" 버튼 클릭 시 호출.
 
 **데이터 소스:**
 - `currentPrice`: yahoo-finance2 `quote(ticker).regularMarketPrice`
 - `exDividendDate`: yahoo-finance2 `quoteSummary(ticker, { modules: ['calendarEvents'] })` → `calendarEvents.exDividendDate`
 - `usdKrw`: yahoo-finance2 `quote('USDKRW=X').regularMarketPrice`
+
+**병렬 처리:** 모든 티커의 `quote` + `quoteSummary` + `USDKRW=X`를 `Promise.all`로 병렬 호출. yahoo-finance2는 rate limit 없음.
+
+**부분 실패 처리:** 개별 티커 조회 실패 시 `{ currentPrice: null, exDividendDate: null }`로 처리하고 나머지 계속 반환. `usdKrw` 조회 실패 시만 전체 500 반환.
 
 **응답 200:**
 ```ts
@@ -128,14 +144,14 @@ type SellStreamEvent =
   usdKrw: number
   prices: {
     ticker: string
-    currentPrice: number
-    exDividendDate: string | null  // YYYY-MM-DD, 없으면 null
+    currentPrice: number | null    // null = 조회 실패
+    exDividendDate: string | null  // YYYY-MM-DD, 없거나 실패 시 null
   }[]
 }
 ```
 
 **에러:**
-- 500: yahoo-finance2 호출 실패 시 전체 에러 (부분 성공 없음)
+- 500: usdKrw 조회 실패
 
 ---
 
@@ -221,7 +237,7 @@ SSE 스트리밍. 보유 종목 전체를 분석.
 | `lib/portfolio.ts` | 생성 | Redis CRUD 헬퍼 (`getPortfolio`, `addEntry`, `removeEntry`, `patchEntry`) |
 | `lib/sellAnalyze.ts` | 생성 | Finnhub 수집 + 알림 체크 + Gemini 단일 호출 + `SellAnalysisItem[]` 조립 |
 | `app/api/portfolio/route.ts` | 생성 | GET / POST / DELETE / PATCH |
-| `app/api/portfolio/prices/route.ts` | 생성 | GET — yahoo-finance2로 현재가 + 배당락일 + USD/KRW 일괄 조회 |
+| `app/api/portfolio/prices/route.ts` | 생성 | GET — yahoo-finance2 병렬로 현재가 + 배당락일 + USD/KRW 일괄 조회 |
 | `app/api/sell-analyze/route.ts` | 생성 | GET SSE 스트리밍 |
 | `app/portfolio/page.tsx` | 생성 | `'use client'` 포트폴리오 페이지 |
 | `__tests__/lib/portfolio.test.ts` | 생성 | CRUD 단위 테스트 |
@@ -239,43 +255,49 @@ SSE 스트리밍. 보유 종목 전체를 분석.
 ### 2. 보유 종목 테이블 (중간)
 - 컬럼: 티커 | 매수가 | 현재가 | 수익률(%) | 수익(KRW) | 목표가 | 손절가 | 배당락일 | 삭제
 - 현재가 + 배당락일 + USD/KRW: 페이지 진입 시 `/api/portfolio/prices` 1회 호출로 일괄 조회
+- 개별 티커 현재가 조회 실패 시: 해당 행 현재가/수익률 "-" 표시
 - 목표가/손절가: 인라인 수정 → `PATCH /api/portfolio` (`null` 전송으로 삭제 가능)
 - 배당락일: 없으면 "-" 표시
+- **"가격 새로고침" 버튼**: 테이블 우측 상단. `/api/portfolio/prices` 재호출해 현재가 갱신
 
 ### 3. 매도 분석 섹션 (하단)
 - "매도 분석 실행" 버튼 (분석 중 비활성화)
 - 실행 중: 스트리밍 진행 텍스트 표시
 - 완료: 종목별 SELL/HOLD 카드 (SELL 종목 상단 정렬)
   - 카드 내용: 액션 배지(SELL/HOLD) | 수익률 | 이유 | RSI | MACD 신호 | 알림 트리거 배지
+  - 알림 트리거 배지: "⚠️ 목표가 도달 — Gemini 판단 참고" 또는 "⚠️ 손절가 도달 — Gemini 판단 참고"
+  - **SELL 카드에 "포트폴리오에서 제거" 버튼**: 클릭 시 `DELETE /api/portfolio?ticker=...` 호출 후 테이블에서 제거
 
 ### 브라우저 알림
 - `type: 'alert'` 이벤트 수신 시 `Notification.requestPermission()` → 허용되면 `new Notification(...)` 표시
-- 권한 거부 또는 미지원 브라우저: 알림 없이 계속 진행 (카드의 `alertTriggered` 배지로 표시)
+- 권한 거부 또는 미지원 브라우저: 알림 없이 계속 진행 (카드의 alertTriggered 배지로 표시)
 
 ---
 
 ## Gemini 프롬프트 구조
 
-단일 호출, JSON-only 출력 강제.
+단일 호출, JSON-only 출력 강제. 시장 환경은 `getMarketDataCached()`(30분 캐시)로 조회.
 
 ```
 당신은 주식 매도 타이밍 분석 전문가입니다. 아래 보유 종목 N개에 대해 매도(SELL) 또는 홀드(HOLD) 판단을 내리세요.
 
 [시장 환경]
-VIX: {vix} | SPY 당일: {spyReturn}
+VIX: {vix} ({vixLabel}) | SPY 당일: {spyReturn} | 상위 섹터: {topSectors}
 
 [보유 종목]
 ---
 티커: AAPL
-매수가: $150.00 | 현재가: $182.50 | 수익률: +21.7% | 수량: 10주
-RSI(14): 72.3 | MACD signal: bullish
+매수가: $150.00 | 현재가: $182.50 | 수익률: +21.7% | 수량: 10주 | 총 평가액: $1,825.00
+보유기간: 45일 (매수일: 2026-05-03)
+RSI(14): 72.3 | MACD signal: bullish | 볼린저밴드: 상단 돌파
 뉴스 (최근 7일):
   - [헤드라인1]
   - [헤드라인2]
   - [헤드라인3]
 목표가: $200.00 | 손절가: $130.00
 ---
-(티커 없음 시: 해당 필드 생략)
+(목표가/손절가 미설정 시 해당 줄 생략)
+(RSI/MACD/BB 데이터 없을 시 "기술적 지표: 데이터 없음"으로 표시)
 
 [지시]
 - 반드시 입력된 N개 티커 모두에 대해 결과를 반환하라.
@@ -285,7 +307,12 @@ RSI(14): 72.3 | MACD signal: bullish
 {"results":[{"ticker":"AAPL","action":"HOLD","reason":"RSI 과매수 구간이나 모멘텀 유지 중. 목표가 $200까지 여유 있음."}]}
 ```
 
-**VIX는 `lib/market.ts`의 `getMarketDataCached()`로 조회** (30분 캐시 활용). 매수 추천 대비 간략화하되 시장 환경 맥락은 유지.
+**프롬프트에 포함되는 시장 환경:**
+- `vix`, `vixLabel`: `marketData.vix`, `marketData.vixLabel`
+- `spyReturn`: `marketData.spyDayReturn`
+- `topSectors`: `marketData.topSectors` (상위 3개 섹터 ETF + 당일 수익률)
+
+**볼린저밴드 위치 계산:** `lib/indicators.ts`의 기존 `bollingerBands()` 함수 활용. Finnhub candle 데이터로 계산. 현재가 > upper → "상단 돌파", lower ~ upper → "중단", < lower → "하단".
 
 ---
 
@@ -299,12 +326,15 @@ RSI(14): 72.3 | MACD signal: bullish
 
 ### `lib/sellAnalyze.ts`
 - `checkAlerts`: 목표가 도달(`>=`), 손절가 도달(`<=`), 정확히 같은 경우 포함, 미도달 시 null, targetPrice/stopLoss 미설정 시 null
-- `buildSellPrompt`: 티커/매수가/수익률/RSI/MACD/뉴스/목표가/손절가 포함 여부, 데이터 없는 필드 생략 여부
+- `buildSellPrompt`: 티커/매수가/수익률/보유기간/RSI/MACD/BB/뉴스/목표가/손절가 포함 여부, 데이터 없는 필드 처리 여부
+- Gemini JSON 파싱 실패 시 전체 HOLD 기본값 반환
+- Gemini 누락 티커 시 해당 티커 HOLD 기본값 병합
 
 ### `app/api/portfolio/prices`
 - 정상 응답 구조 확인 (usdKrw, prices 배열)
 - 빈 포트폴리오 시 빈 prices 배열 반환
-- yahoo-finance2 실패 시 500 반환
+- 개별 티커 실패 시 `currentPrice: null`로 부분 반환
+- usdKrw 조회 실패 시 500 반환
 
 ### SSE 동작
 - 빈 포트폴리오: `empty` → `done` 이벤트 순서
@@ -315,7 +345,9 @@ RSI(14): 72.3 | MACD signal: bullish
 
 ## 범위 외
 
-- 현재가 자동 갱신 (폴링) — 수동 새로고침으로 충분
+- 현재가 자동 갱신 (폴링) — "가격 새로고침" 버튼으로 충분
 - 배당 히스토리 — 배당락일만 표시
 - 종목 상세 페이지 (`/stock/[ticker]`) — Plan E 이후
+- 분할 매도 추천 — SELL/HOLD 이진 판단으로 충분
+- 평균 매수가 (분할 매수) — 티커당 단일 포지션으로 단순화
 - Finnhub 글로벌 rate limit 큐 — 개인 사용 도구, 동시 탭 사용 빈도 낮음
