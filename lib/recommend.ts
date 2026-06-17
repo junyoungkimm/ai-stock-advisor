@@ -5,6 +5,7 @@ import { runBatchFilter } from '@/lib/filter'
 import { collectCandidates } from '@/lib/collectCandidates'
 import { getGeminiRecommendations } from '@/lib/gemini'
 import { calcPositionSize, type HistoryRecord } from '@/lib/positionSize'
+import { updateHistoryReturns } from '@/lib/returnTracker'
 
 // ─── Public Types ────────────────────────────────────────────────────────────
 
@@ -90,7 +91,10 @@ export async function runRecommendPipeline(
     return
   }
 
-  // 2. Market data (already cached 30 min by getMarketDataCached)
+  // 2. 수익률 갱신 (캐시 미스일 때만)
+  await updateHistoryReturns()
+
+  // 3. Market data (already cached 30 min by getMarketDataCached)
   emit({ type: 'progress', step: '시장 환경 분석 중' })
   const marketData = await getMarketDataCached()
 
