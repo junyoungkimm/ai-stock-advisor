@@ -31,6 +31,8 @@ export default function PortfolioPage() {
   // 가격 새로고침
   const [refreshing, setRefreshing] = useState(false)
 
+  const [loadError, setLoadError] = useState<string | null>(null)
+
   // 매도 분석
   const [analyzing, setAnalyzing] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState<string | null>(null)
@@ -39,17 +41,21 @@ export default function PortfolioPage() {
   const removingRef = useRef<Set<string>>(new Set())
   const deletingRef = useRef<Set<string>>(new Set())
   const abortRef = useRef<AbortController | null>(null)
+  const patchTimerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   useEffect(() => () => { abortRef.current?.abort() }, [])
 
   useEffect(() => {
     fetch('/api/portfolio')
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json()
+      })
       .then((data: PortfolioEntry[]) => {
         setEntries(data)
         setEditMap(buildEditMap(data))
       })
-      .catch(console.error)
+      .catch(() => setLoadError('포트폴리오를 불러오는데 실패했습니다. 페이지를 새로고침해주세요.'))
   }, [])
 
   function buildEditMap(data: PortfolioEntry[]) {
@@ -108,6 +114,8 @@ export default function PortfolioPage() {
       setTicker('')
       setBuyPrice('')
       setQuantity('')
+    } catch {
+      setAddError('네트워크 오류가 발생했습니다')
     } finally {
       setAddLoading(false)
     }
@@ -122,6 +130,8 @@ export default function PortfolioPage() {
         setEntries(prev => prev.filter(e => e.ticker !== tickerStr))
         setAnalysisResults(prev => prev ? prev.filter(r => r.ticker !== tickerStr) : null)
       }
+    } catch {
+      console.error(`[handleDelete] ${tickerStr} failed`)
     } finally {
       deletingRef.current.delete(tickerStr)
     }
@@ -137,18 +147,28 @@ export default function PortfolioPage() {
     const existingStop = existing?.stopLoss?.toString() ?? ''
     if (edit.targetPrice === existingTarget && edit.stopLoss === existingStop) return
 
-    const res = await fetch('/api/portfolio', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ticker: tickerStr,
-        targetPrice: edit.targetPrice ? parseFloat(edit.targetPrice) : null,
-        stopLoss: edit.stopLoss ? parseFloat(edit.stopLoss) : null,
-      }),
-    })
-    if (res.ok) {
-      const updated = await res.json() as PortfolioEntry
-      setEntries(prev => prev.map(e => e.ticker === tickerStr ? updated : e))
+    const targetVal = edit.targetPrice ? parseFloat(edit.targetPrice) : null
+    const stopVal = edit.stopLoss ? parseFloat(edit.stopLoss) : null
+
+    if (edit.targetPrice && isNaN(targetVal!)) return
+    if (edit.stopLoss && isNaN(stopVal!)) return
+
+    try {
+      const res = await fetch('/api/portfolio', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticker: tickerStr,
+          targetPrice: targetVal,
+          stopLoss: stopVal,
+        }),
+      })
+      if (res.ok) {
+        const updated = await res.json() as PortfolioEntry
+        setEntries(prev => prev.map(e => e.ticker === tickerStr ? updated : e))
+      }
+    } catch {
+      console.error(`[handlePatch] ${tickerStr} failed`)
     }
   }
 
@@ -162,6 +182,9 @@ export default function PortfolioPage() {
     try {
       abortRef.current = new AbortController()
       const res = await fetch('/api/sell-analyze', { signal: abortRef.current.signal })
+      if (!res.ok || !res.headers.get('content-type')?.startsWith('text/event-stream')) {
+        throw new Error(`서버 오류: ${res.status}`)
+      }
       if (!res.body) throw new Error('No stream body')
       const reader = res.body.getReader()
       const dec = new TextDecoder()
@@ -223,6 +246,7 @@ export default function PortfolioPage() {
   return (
     <div className="max-w-6xl mx-auto p-6 space-y-8">
       <h1 className="text-2xl font-bold">포트폴리오</h1>
+      {loadError && <p className="text-red-500 text-sm">{loadError}</p>}
 
       {/* ─── 종목 추가 폼 ─── */}
       <section>
@@ -329,7 +353,10 @@ export default function PortfolioPage() {
                             ...prev,
                             [e.ticker]: { ...prev[e.ticker], targetPrice: ev.target.value },
                           }))}
-                          onBlur={() => handlePatch(e.ticker)}
+                          onBlur={() => {
+                            clearTimeout(patchTimerRef.current[e.ticker])
+                            patchTimerRef.current[e.ticker] = setTimeout(() => handlePatch(e.ticker), 300)
+                          }}
                           placeholder="-"
                           type="number"
                           min="0"
@@ -344,7 +371,10 @@ export default function PortfolioPage() {
                             ...prev,
                             [e.ticker]: { ...prev[e.ticker], stopLoss: ev.target.value },
                           }))}
-                          onBlur={() => handlePatch(e.ticker)}
+                          onBlur={() => {
+                            clearTimeout(patchTimerRef.current[e.ticker])
+                            patchTimerRef.current[e.ticker] = setTimeout(() => handlePatch(e.ticker), 300)
+                          }}
                           placeholder="-"
                           type="number"
                           min="0"

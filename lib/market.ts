@@ -9,21 +9,26 @@ export const SECTOR_ETFS = [
 ]
 
 const MARKET_SYMBOLS = [
-  '^VIX', 'SPY', 'QQQ', 'DX=F', 'CL=F', '^TNX', 'USDKRW=X',
+  '^VIX', 'SPY', 'QQQ', 'DX-Y.NYB', 'CL=F', '^TNX', 'USDKRW=X',
   ...SECTOR_ETFS,
 ]
 
-// FOMC 2026 meeting end dates. Update annually.
+// FOMC 2026-2027 meeting end dates. Update annually.
 const FOMC_DATES = [
   '2026-01-28', '2026-03-18', '2026-04-29', '2026-06-10',
   '2026-07-29', '2026-09-16', '2026-10-28', '2026-12-09',
+  '2027-01-27', '2027-03-17', '2027-04-28', '2027-06-09',
+  '2027-07-28', '2027-09-15', '2027-10-27', '2027-12-08',
 ]
 
-// CPI release dates 2026 (BLS). Update annually.
+// CPI release dates 2026-2027 (BLS). Update annually.
 const CPI_DATES = [
   '2026-01-14', '2026-02-11', '2026-03-11', '2026-04-10',
   '2026-05-13', '2026-06-10', '2026-07-14', '2026-08-12',
   '2026-09-11', '2026-10-14', '2026-11-12', '2026-12-11',
+  '2027-01-13', '2027-02-10', '2027-03-10', '2027-04-14',
+  '2027-05-12', '2027-06-09', '2027-07-14', '2027-08-11',
+  '2027-09-10', '2027-10-13', '2027-11-10', '2027-12-10',
 ]
 
 export function getVixLabel(vix: number): string {
@@ -138,7 +143,7 @@ export async function fetchMarketData(): Promise<MarketData> {
     fearGreed,
     fearGreedLabel,
     spyDayReturn: spyChange,
-    dxy: bySymbol['DX=F']?.regularMarketPrice ?? 0,
+    dxy: bySymbol['DX-Y.NYB']?.regularMarketPrice ?? 0,
     wti: bySymbol['CL=F']?.regularMarketPrice ?? 0,
     tnx: bySymbol['^TNX']?.regularMarketPrice ?? 0,
     usdkrw: bySymbol['USDKRW=X']?.regularMarketPrice ?? 0,

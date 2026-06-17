@@ -197,7 +197,13 @@ export async function runSellAnalysisPipeline(
   }
 
   if (promptEntries.length === 0) {
-    emit({ type: 'empty' })
+    // All tickers were skipped — distinguish between truly empty portfolio and all-failed
+    // entries.length > 0 means we had holdings but all quote fetches failed
+    if (entries.length > 0) {
+      emit({ type: 'error', message: '모든 종목의 시세 조회에 실패했습니다. 잠시 후 다시 시도해주세요.' })
+    } else {
+      emit({ type: 'empty' })
+    }
     emit({ type: 'done' })
     return
   }
