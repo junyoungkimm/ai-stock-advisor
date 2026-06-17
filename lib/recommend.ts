@@ -55,23 +55,25 @@ function historyKey(date: string) { return `history:${date}` }
 
 async function loadHistory(): Promise<HistoryRecord[]> {
   // Gather all history entries across dates for position sizing
-  // Simple approach: scan the last 90 days of history keys
-  const records: HistoryRecord[] = []
+  // Single mget batch call to avoid 90 sequential round-trips
   const today = new Date()
+  const keys: string[] = []
   for (let i = 0; i < 90; i++) {
     const d = new Date(today)
     d.setDate(d.getDate() - i)
-    const dateStr = getNYDate(d)
-    const entries = await redis.get<HistoryEntry[]>(historyKey(dateStr))
-    if (entries) {
-      for (const e of entries) {
-        records.push({
-          ticker: e.ticker,
-          price: e.price,
-          confidence: e.confidence,
-          returnPct: e.returnPct7d,  // undefined이면 Half Kelly 계산에서 제외
-        })
-      }
+    keys.push(historyKey(getNYDate(d)))
+  }
+  const values = await redis.mget<(HistoryEntry[] | null)[]>(...keys)
+  const records: HistoryRecord[] = []
+  for (const entries of values) {
+    if (!entries) continue
+    for (const e of entries) {
+      records.push({
+        ticker: e.ticker,
+        price: e.price,
+        confidence: e.confidence,
+        returnPct: e.returnPct7d,  // undefined이면 Half Kelly 계산에서 제외
+      })
     }
   }
   return records

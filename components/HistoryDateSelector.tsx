@@ -14,7 +14,7 @@ export default function HistoryDateSelector({ dates, selectedDate }: Props) {
   return (
     <select
       value={selectedDate}
-      onChange={(e) => router.push(`/history?date=${e.target.value}`)}
+      onChange={(e) => router.replace(`/history?date=${e.target.value}`)}
       className="border rounded px-2 py-1 text-sm bg-background"
     >
       {dates.map((d) => (
