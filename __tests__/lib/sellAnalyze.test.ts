@@ -175,3 +175,141 @@ describe('parseSellResponse', () => {
     expect(results[0].reason).toBe('AI 분석 실패')
   })
 })
+
+import { runSellAnalysisPipeline } from '@/lib/sellAnalyze'
+import { getPortfolio } from '@/lib/portfolio'
+import { getMarketDataCached } from '@/lib/market'
+import { finnhubQuote, finnhubCandle, finnhubNews } from '@/lib/finnhub'
+import { getGeminiSellAnalysis } from '@/lib/gemini'
+import type { PortfolioEntry, SellStreamEvent } from '@/lib/portfolioTypes'
+
+function makePortfolioEntry(overrides: Partial<PortfolioEntry> = {}): PortfolioEntry {
+  return {
+    ticker: 'AAPL',
+    shortName: 'Apple Inc.',
+    buyPrice: 150,
+    quantity: 10,
+    addedAt: '2026-05-03',
+    ...overrides,
+  }
+}
+
+function makeCandle() {
+  return {
+    s: 'ok' as const,
+    c: Array.from({ length: 100 }, (_, i) => 150 + i * 0.5),
+    h: Array.from({ length: 100 }, () => 200),
+    l: Array.from({ length: 100 }, () => 100),
+    o: Array.from({ length: 100 }, () => 150),
+    t: Array.from({ length: 100 }, (_, i) => 1700000000 + i * 86400),
+    v: Array.from({ length: 100 }, () => 1_000_000),
+  }
+}
+
+describe('runSellAnalysisPipeline', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(getMarketDataCached as jest.Mock).mockResolvedValue(makeMarket())
+    ;(finnhubQuote as jest.Mock).mockResolvedValue({ c: 182.5, h: 185, l: 180, o: 181, pc: 179 })
+    ;(finnhubCandle as jest.Mock).mockResolvedValue(makeCandle())
+    ;(finnhubNews as jest.Mock).mockResolvedValue([
+      { headline: 'Apple news', datetime: 0, source: 'Reuters' },
+    ])
+    ;(getGeminiSellAnalysis as jest.Mock).mockResolvedValue({
+      results: [{ ticker: 'AAPL', action: 'HOLD', reason: '모멘텀 유지' }],
+    })
+  })
+
+  it('emits [empty, done] when portfolio is empty', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([])
+    const events: SellStreamEvent[] = []
+    await runSellAnalysisPipeline(e => events.push(e))
+    expect(events.map(e => e.type)).toEqual(['empty', 'done'])
+  })
+
+  it('emits progress events, result, then done on normal flow', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([makePortfolioEntry()])
+    const events: SellStreamEvent[] = []
+    await runSellAnalysisPipeline(e => events.push(e))
+    const types = events.map(e => e.type)
+    expect(types).toContain('progress')
+    expect(types).toContain('result')
+    expect(types[types.length - 1]).toBe('done')
+  })
+
+  it('emits alert event when targetPrice reached, result.alertTriggered matches', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([
+      makePortfolioEntry({ targetPrice: 180 }),  // currentPrice 182.5 >= 180
+    ])
+    const events: SellStreamEvent[] = []
+    await runSellAnalysisPipeline(e => events.push(e))
+
+    const alertEvent = events.find(e => e.type === 'alert') as Extract<SellStreamEvent, { type: 'alert' }> | undefined
+    expect(alertEvent).toBeDefined()
+    expect(alertEvent?.ticker).toBe('AAPL')
+    expect(alertEvent?.kind).toBe('target')
+
+    const resultEvent = events.find(e => e.type === 'result') as Extract<SellStreamEvent, { type: 'result' }> | undefined
+    expect(resultEvent?.data[0].alertTriggered).toBe('target')
+  })
+
+  it('skips ticker when finnhubQuote fails, continues with other tickers', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([
+      makePortfolioEntry({ ticker: 'FAIL' }),
+      makePortfolioEntry({ ticker: 'OK' }),
+    ])
+    ;(finnhubQuote as jest.Mock)
+      .mockRejectedValueOnce(new Error('rate limit'))
+      .mockResolvedValueOnce({ c: 182.5, h: 185, l: 180, o: 181, pc: 179 })
+    ;(getGeminiSellAnalysis as jest.Mock).mockResolvedValue({
+      results: [{ ticker: 'OK', action: 'HOLD', reason: '모멘텀 유지' }],
+    })
+
+    const events: SellStreamEvent[] = []
+    await expect(runSellAnalysisPipeline(e => events.push(e))).resolves.not.toThrow()
+
+    const resultEvent = events.find(e => e.type === 'result') as Extract<SellStreamEvent, { type: 'result' }> | undefined
+    expect(resultEvent?.data.find(r => r.ticker === 'FAIL')).toBeUndefined()
+    expect(resultEvent?.data.find(r => r.ticker === 'OK')).toBeDefined()
+  })
+
+  it('sets rsi/macdSignal/bbPosition to null when finnhubCandle fails', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([makePortfolioEntry()])
+    ;(finnhubCandle as jest.Mock).mockRejectedValue(new Error('429'))
+    const events: SellStreamEvent[] = []
+    await runSellAnalysisPipeline(e => events.push(e))
+    const resultEvent = events.find(e => e.type === 'result') as Extract<SellStreamEvent, { type: 'result' }> | undefined
+    const item = resultEvent?.data[0]
+    expect(item?.rsi).toBeNull()
+    expect(item?.macdSignal).toBeNull()
+    expect(item?.bbPosition).toBeNull()
+  })
+
+  it('sets news to [] when finnhubNews fails, still emits result', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([makePortfolioEntry()])
+    ;(finnhubNews as jest.Mock).mockRejectedValue(new Error('error'))
+    const events: SellStreamEvent[] = []
+    await runSellAnalysisPipeline(e => events.push(e))
+    const types = events.map(e => e.type)
+    expect(types).toContain('result')
+  })
+
+  it('SELL results appear before HOLD in result.data', async () => {
+    ;(getPortfolio as jest.Mock).mockResolvedValue([
+      makePortfolioEntry({ ticker: 'HOLD1' }),
+      makePortfolioEntry({ ticker: 'SELL1' }),
+    ])
+    ;(finnhubQuote as jest.Mock).mockResolvedValue({ c: 182.5, h: 185, l: 180, o: 181, pc: 179 })
+    ;(getGeminiSellAnalysis as jest.Mock).mockResolvedValue({
+      results: [
+        { ticker: 'HOLD1', action: 'HOLD', reason: '홀드' },
+        { ticker: 'SELL1', action: 'SELL', reason: '매도' },
+      ],
+    })
+    const events: SellStreamEvent[] = []
+    await runSellAnalysisPipeline(e => events.push(e))
+    const resultEvent = events.find(e => e.type === 'result') as Extract<SellStreamEvent, { type: 'result' }> | undefined
+    expect(resultEvent?.data[0].action).toBe('SELL')
+    expect(resultEvent?.data[1].action).toBe('HOLD')
+  })
+})

@@ -109,4 +109,138 @@ export function parseSellResponse(
   })
 }
 
-// runSellAnalysisPipeline — Task 5에서 추가
+export async function runSellAnalysisPipeline(
+  emit: (event: SellStreamEvent) => void,
+): Promise<void> {
+  const entries = await getPortfolio()
+  if (entries.length === 0) {
+    emit({ type: 'empty' })
+    emit({ type: 'done' })
+    return
+  }
+
+  const market = await getMarketDataCached()
+  const promptEntries: SellPromptEntry[] = []
+  const alertEvents: { ticker: string; kind: 'target' | 'stopLoss' }[] = []
+
+  for (const entry of entries) {
+    emit({ type: 'progress', step: `${entry.ticker} 데이터 수집 중` })
+
+    // 1. finnhubQuote — 실패 시 해당 티커 제외 (returnPct 계산 불가)
+    let currentPrice: number
+    try {
+      const q = await finnhubQuote(entry.ticker)
+      currentPrice = q.c
+      await sleep(1000)
+    } catch (err) {
+      console.error(`[sellAnalyze] skipping ${entry.ticker} on quote failure:`, err)
+      await sleep(1000)
+      continue
+    }
+
+    // 2. finnhubCandle — 실패 시 null indicators
+    let rsi: number | null = null
+    let macdSignal: 'bullish' | 'bearish' | null = null
+    let bbPosition: 'upper' | 'middle' | 'lower' | null = null
+    try {
+      const candle = await finnhubCandle(entry.ticker, 400)
+      await sleep(1000)
+      if (candle.s !== 'no_data' && candle.c.length > 0) {
+        rsi = calcRSI(candle.c)
+        const { histogram } = calcMACD(candle.c)
+        macdSignal = histogram > 0 ? 'bullish' : 'bearish'
+        const bb = calcBollingerBands(candle.c)
+        bbPosition =
+          currentPrice > bb.upper ? 'upper' :
+          currentPrice < bb.lower ? 'lower' : 'middle'
+      }
+    } catch (err) {
+      console.error(`[sellAnalyze] candle error for ${entry.ticker}:`, err)
+      await sleep(1000)
+    }
+
+    // 3. finnhubNews — 실패 시 빈 배열
+    let news: string[] = []
+    try {
+      const newsItems = await finnhubNews(entry.ticker, 7)
+      await sleep(1000)
+      news = newsItems.slice(0, 3).map(n => n.headline)
+    } catch (err) {
+      console.error(`[sellAnalyze] news error for ${entry.ticker}:`, err)
+      await sleep(1000)
+    }
+
+    const returnPct = ((currentPrice - entry.buyPrice) / entry.buyPrice) * 100
+    const alertTriggered = checkAlerts(currentPrice, entry.targetPrice, entry.stopLoss)
+    if (alertTriggered) alertEvents.push({ ticker: entry.ticker, kind: alertTriggered })
+
+    promptEntries.push({
+      ticker: entry.ticker,
+      buyPrice: entry.buyPrice,
+      quantity: entry.quantity,
+      addedAt: entry.addedAt,
+      targetPrice: entry.targetPrice,
+      stopLoss: entry.stopLoss,
+      currentPrice,
+      returnPct,
+      rsi,
+      macdSignal,
+      bbPosition,
+      news,
+      alertTriggered,
+    })
+  }
+
+  // alert 이벤트 — 모든 Finnhub 수집 완료 후, Gemini 호출 전
+  for (const alert of alertEvents) {
+    emit({ type: 'alert', ticker: alert.ticker, kind: alert.kind })
+  }
+
+  if (promptEntries.length === 0) {
+    emit({ type: 'empty' })
+    emit({ type: 'done' })
+    return
+  }
+
+  emit({ type: 'progress', step: 'Gemini 분석 중' })
+
+  let geminiResults: { ticker: string; action: 'SELL' | 'HOLD'; reason: string }[]
+  try {
+    const output = await getGeminiSellAnalysis(buildSellPrompt(promptEntries, market))
+    const tickers = promptEntries.map(e => e.ticker)
+    const resultMap = new Map(output.results.map(r => [r.ticker, r]))
+    geminiResults = tickers.map(ticker => {
+      const r = resultMap.get(ticker)
+      return r
+        ? { ticker, action: r.action, reason: r.reason }
+        : { ticker, action: 'HOLD' as const, reason: '분석 결과 없음' }
+    })
+  } catch {
+    geminiResults = promptEntries.map(e => ({
+      ticker: e.ticker,
+      action: 'HOLD' as const,
+      reason: 'AI 분석 실패',
+    }))
+  }
+
+  const resultMap = new Map(geminiResults.map(r => [r.ticker, r]))
+  const results: SellAnalysisItem[] = promptEntries.map(e => {
+    const r = resultMap.get(e.ticker)!
+    return {
+      ticker: e.ticker,
+      currentPrice: e.currentPrice,
+      returnPct: e.returnPct,
+      action: r.action,
+      reason: r.reason,
+      rsi: e.rsi,
+      macdSignal: e.macdSignal,
+      bbPosition: e.bbPosition,
+      alertTriggered: e.alertTriggered,
+    }
+  })
+
+  results.sort((a, b) => (a.action === 'SELL' && b.action !== 'SELL' ? -1 : 1))
+
+  emit({ type: 'result', data: results })
+  emit({ type: 'done' })
+}
