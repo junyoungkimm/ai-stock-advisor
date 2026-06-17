@@ -4,7 +4,7 @@ export interface HistoryRecord {
   ticker: string
   price: number
   confidence: number
-  returnPct?: number // undefined = not yet elapsed (7 trading days)
+  returnPct?: number | null // undefined = not yet elapsed; null = fetched but data unavailable
 }
 
 const FIXED_PCT = 2
@@ -16,7 +16,7 @@ export function calcPositionSize(
   history: HistoryRecord[]
 ): number {
   // Only use completed records (returnPct is defined)
-  const completed = history.filter(r => r.returnPct !== undefined)
+  const completed = history.filter(r => r.returnPct !== undefined && r.returnPct !== null)
 
   if (completed.length < MIN_HISTORY_FOR_KELLY) return FIXED_PCT
 

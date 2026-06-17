@@ -32,9 +32,9 @@ export interface HistoryEntry {
   confidence: number
   action: 'BUY'
   reason: string
-  returnPct7d?: number   // +7 거래일 후 수익률 (Half Kelly용)
-  returnPct30d?: number  // +30 달력일 후 수익률 (표시용)
-  returnPct90d?: number  // +90 달력일 후 수익률 (표시용)
+  returnPct7d?: number | null   // +7 거래일 후 수익률 (Half Kelly용)
+  returnPct30d?: number | null  // +30 달력일 후 수익률 (표시용)
+  returnPct90d?: number | null  // +90 달력일 후 수익률 (표시용)
 }
 
 export type StreamEvent =

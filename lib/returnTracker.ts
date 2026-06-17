@@ -21,7 +21,7 @@ export async function fetchHistoryForTicker(
   fromDate: string  // YYYY-MM-DD (추천일, index 0 = 추천 당일 종가)
 ): Promise<{ close7d: number | null; close30d: number | null; close90d: number | null }> {
   const yf = new YahooFinance()
-  const period2 = addDays(fromDate, 120)
+  const period2 = addDays(fromDate, 135)
   const rows = await yf.historical(ticker, { period1: fromDate, period2, interval: '1d' })
   return {
     close7d: rows[7]?.close ?? null,
@@ -78,14 +78,14 @@ export async function updateHistoryReturns(): Promise<void> {
       const e: HistoryEntry = { ...entry }
       try {
         const { close7d, close30d, close90d } = await fetchHistoryForTicker(entry.ticker, dates[i])
-        if (needs7d && e.returnPct7d === undefined && close7d !== null) {
-          e.returnPct7d = ((close7d - entry.price) / entry.price) * 100
+        if (needs7d && e.returnPct7d === undefined) {
+          e.returnPct7d = close7d !== null ? ((close7d - entry.price) / entry.price) * 100 : null
         }
-        if (needs30d && e.returnPct30d === undefined && close30d !== null) {
-          e.returnPct30d = ((close30d - entry.price) / entry.price) * 100
+        if (needs30d && e.returnPct30d === undefined) {
+          e.returnPct30d = close30d !== null ? ((close30d - entry.price) / entry.price) * 100 : null
         }
-        if (needs90d && e.returnPct90d === undefined && close90d !== null) {
-          e.returnPct90d = ((close90d - entry.price) / entry.price) * 100
+        if (needs90d && e.returnPct90d === undefined) {
+          e.returnPct90d = close90d !== null ? ((close90d - entry.price) / entry.price) * 100 : null
         }
       } catch (err) {
         console.error(`[returnTracker] skipping ${entry.ticker} on ${dates[i]}:`, err)

@@ -80,12 +80,12 @@ describe('fetchHistoryForTicker', () => {
     await expect(fetchHistoryForTicker('AAPL', '2026-01-01')).rejects.toThrow('network error')
   })
 
-  it('calls yf.historical with period1=fromDate and period2=fromDate+120days', async () => {
+  it('calls yf.historical with period1=fromDate and period2=fromDate+135days', async () => {
     mockHistorical.mockResolvedValue([])
     await fetchHistoryForTicker('AAPL', '2026-01-01')
     expect(mockHistorical).toHaveBeenCalledWith('AAPL', {
       period1: '2026-01-01',
-      period2: '2026-05-01', // 2026-01-01 + 120 days
+      period2: '2026-05-16', // 2026-01-01 + 135 days
       interval: '1d',
     })
   })
@@ -163,5 +163,20 @@ describe('updateHistoryReturns', () => {
     const saved: HistoryEntry[] = (redis.set as jest.Mock).mock.calls[0][1]
     expect(saved.find(e => e.ticker === 'FAIL')?.returnPct7d).toBeUndefined()
     expect(saved.find(e => e.ticker === 'OK')?.returnPct7d).toBeCloseTo(7)
+  })
+
+  it('stores null sentinel when yf returns fewer rows than needed', async () => {
+    // entry 25 days old, but yf returns only 5 rows (< 8 needed for close7d)
+    ;(redis.mget as jest.Mock).mockResolvedValue(
+      makeMgetResult({ 25: [makeEntry({ price: 100 })] })
+    )
+    mockHistorical.mockResolvedValue(makeRows(5, 100)) // only 5 rows
+
+    await updateHistoryReturns()
+
+    expect(redis.set).toHaveBeenCalledTimes(1)
+    const saved: HistoryEntry[] = (redis.set as jest.Mock).mock.calls[0][1]
+    // returnPct7d should be null (sentinel), not undefined
+    expect(saved[0].returnPct7d).toBeNull()
   })
 })
