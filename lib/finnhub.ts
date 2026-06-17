@@ -53,3 +53,15 @@ export async function finnhubNews(ticker: string, days = 7): Promise<FinnhubNews
   )
   return Array.isArray(items) ? items.slice(0, 5) : []
 }
+
+export interface FinnhubQuote {
+  c: number   // current price
+  h: number   // high of the day
+  l: number   // low of the day
+  o: number   // open
+  pc: number  // previous close
+}
+
+export async function finnhubQuote(ticker: string): Promise<FinnhubQuote> {
+  return get<FinnhubQuote>(`/quote?symbol=${encodeURIComponent(ticker)}`)
+}

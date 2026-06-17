@@ -1,6 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import type { MarketData } from '@/lib/market'
 import type { CandidateDetail } from '@/lib/collectCandidates'
+import type { GeminiSellOutput } from '@/lib/portfolioTypes'
 
 export interface GeminiRecommendItem {
   ticker: string
@@ -144,6 +145,33 @@ export async function getGeminiRecommendations(
 
   if (!Array.isArray(parsed.recommendations)) {
     throw new Error('Gemini response missing recommendations array')
+  }
+
+  return parsed
+}
+
+export async function getGeminiSellAnalysis(prompt: string): Promise<GeminiSellOutput> {
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) throw new Error('Missing GEMINI_API_KEY')
+
+  const genAI = new GoogleGenerativeAI(apiKey)
+  const model = genAI.getGenerativeModel({
+    model: 'gemini-2.5-flash',
+    generationConfig: { responseMimeType: 'application/json' },
+  })
+
+  const result = await model.generateContent(prompt)
+  const text = result.response.text()
+
+  let parsed: GeminiSellOutput
+  try {
+    parsed = JSON.parse(text) as GeminiSellOutput
+  } catch {
+    throw new Error(`Gemini sell returned invalid JSON: ${text.slice(0, 200)}`)
+  }
+
+  if (!Array.isArray(parsed.results)) {
+    throw new Error('Gemini sell response missing results array')
   }
 
   return parsed
