@@ -32,6 +32,10 @@ function makeEntry(overrides: Partial<PortfolioEntry> = {}): PortfolioEntry {
 }
 
 describe('getPortfolio', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
   it('returns empty array when key is null', async () => {
     ;(redis.get as jest.Mock).mockResolvedValue(null)
     expect(await getPortfolio()).toEqual([])
