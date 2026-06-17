@@ -10,8 +10,9 @@ jest.mock('@/lib/gemini', () => ({ getGeminiSellAnalysis: jest.fn() }))
 
 import { checkAlerts, buildSellPrompt, parseSellResponse } from '@/lib/sellAnalyze'
 import type { SellPromptEntry } from '@/lib/portfolioTypes'
+import type { MarketData } from '@/lib/market'
 
-function makeMarket() {
+function makeMarket(): MarketData {
   return {
     vix: 15.5,
     vixLabel: '안정',
@@ -22,7 +23,7 @@ function makeMarket() {
       { ticker: 'XLF', dayReturn: 0.8 },
     ],
     fearGreed: 60,
-    fearGreedLabel: '탐욕',
+    fearGreedLabel: 'Greed',
     vixInstruction: '공격적 매수 허용',
     tnx: 4.5,
     dxy: 104.0,
