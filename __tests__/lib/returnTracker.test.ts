@@ -165,8 +165,23 @@ describe('updateHistoryReturns', () => {
     expect(saved.find(e => e.ticker === 'OK')?.returnPct7d).toBeCloseTo(7)
   })
 
-  it('stores null sentinel when yf returns fewer rows than needed', async () => {
-    // entry 25 days old, but yf returns only 5 rows (< 8 needed for close7d)
+  it('stores null sentinel when yf returns fewer rows than needed and commit threshold passed', async () => {
+    // entry 30 days old (>= commit threshold 28), yf returns only 5 rows (< 8 needed for close7d)
+    ;(redis.mget as jest.Mock).mockResolvedValue(
+      makeMgetResult({ 30: [makeEntry({ price: 100 })] })
+    )
+    mockHistorical.mockResolvedValue(makeRows(5, 100)) // only 5 rows
+
+    await updateHistoryReturns()
+
+    expect(redis.set).toHaveBeenCalledTimes(1)
+    const saved: HistoryEntry[] = (redis.set as jest.Mock).mock.calls[0][1]
+    // returnPct7d should be null (sentinel), not undefined — commit threshold passed
+    expect(saved[0].returnPct7d).toBeNull()
+  })
+
+  it('does not store null sentinel before commit threshold', async () => {
+    // entry 25 days old (< commit threshold 28), yf returns only 5 rows
     ;(redis.mget as jest.Mock).mockResolvedValue(
       makeMgetResult({ 25: [makeEntry({ price: 100 })] })
     )
@@ -176,7 +191,7 @@ describe('updateHistoryReturns', () => {
 
     expect(redis.set).toHaveBeenCalledTimes(1)
     const saved: HistoryEntry[] = (redis.set as jest.Mock).mock.calls[0][1]
-    // returnPct7d should be null (sentinel), not undefined
-    expect(saved[0].returnPct7d).toBeNull()
+    // returnPct7d should remain undefined — not yet at commit threshold, will retry next run
+    expect(saved[0].returnPct7d).toBeUndefined()
   })
 })

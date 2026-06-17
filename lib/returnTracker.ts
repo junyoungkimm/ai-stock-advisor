@@ -3,7 +3,14 @@ import redis from '@/lib/redis'
 import { getNYDate } from '@/lib/date'
 import type { HistoryEntry } from '@/lib/recommend'
 
-const THRESHOLDS = { d7: 21, d30: 35, d90: 100 } // calendar days before update
+// attempt: 데이터 조회 시작 (달력일 경과)
+// commit: 이 이후에도 null이면 영구 미확정 sentinel로 저장
+// commit < attempt이면 null을 저장하지 않고 다음 run에서 재시도
+const THRESHOLDS = {
+  d7:  { attempt: 21,  commit: 28  },  // 7 거래일 ≈ 10 달력일, +18d 여유
+  d30: { attempt: 35,  commit: 50  },  // 30 거래일 ≈ 43 달력일, +7d 여유
+  d90: { attempt: 100, commit: 140 },  // 90 거래일 ≈ 128 달력일, +12d 여유
+}
 
 function addDays(dateStr: string, days: number): string {
   const d = new Date(dateStr)
@@ -50,25 +57,29 @@ export async function updateHistoryReturns(): Promise<void> {
     if (!entries || entries.length === 0) continue
 
     const elapsed = daysSince(dates[i])
-    const needs7d = elapsed >= THRESHOLDS.d7
-    const needs30d = elapsed >= THRESHOLDS.d30
-    const needs90d = elapsed >= THRESHOLDS.d90
+    const needs7d  = elapsed >= THRESHOLDS.d7.attempt
+    const needs30d = elapsed >= THRESHOLDS.d30.attempt
+    const needs90d = elapsed >= THRESHOLDS.d90.attempt
+    // commit 이후에야 null sentinel 저장 허용 — 그 이전엔 재시도
+    const canCommitNull7d  = elapsed >= THRESHOLDS.d7.commit
+    const canCommitNull30d = elapsed >= THRESHOLDS.d30.commit
+    const canCommitNull90d = elapsed >= THRESHOLDS.d90.commit
 
     if (!needs7d && !needs30d && !needs90d) continue
 
     const anyNeedsUpdate = entries.some(e =>
-      (needs7d && e.returnPct7d === undefined) ||
-      (needs30d && e.returnPct30d === undefined) ||
-      (needs90d && e.returnPct90d === undefined)
+      (needs7d  && (e.returnPct7d  === undefined || (!canCommitNull7d  && e.returnPct7d  === null))) ||
+      (needs30d && (e.returnPct30d === undefined || (!canCommitNull30d && e.returnPct30d === null))) ||
+      (needs90d && (e.returnPct90d === undefined || (!canCommitNull90d && e.returnPct90d === null)))
     )
     if (!anyNeedsUpdate) continue
 
     const updated: HistoryEntry[] = []
     for (const entry of entries) {
       const needsFetch =
-        (needs7d && entry.returnPct7d === undefined) ||
-        (needs30d && entry.returnPct30d === undefined) ||
-        (needs90d && entry.returnPct90d === undefined)
+        (needs7d  && (entry.returnPct7d  === undefined || (!canCommitNull7d  && entry.returnPct7d  === null))) ||
+        (needs30d && (entry.returnPct30d === undefined || (!canCommitNull30d && entry.returnPct30d === null))) ||
+        (needs90d && (entry.returnPct90d === undefined || (!canCommitNull90d && entry.returnPct90d === null)))
 
       if (!needsFetch) {
         updated.push(entry)
@@ -78,14 +89,27 @@ export async function updateHistoryReturns(): Promise<void> {
       const e: HistoryEntry = { ...entry }
       try {
         const { close7d, close30d, close90d } = await fetchHistoryForTicker(entry.ticker, dates[i])
-        if (needs7d && e.returnPct7d === undefined) {
-          e.returnPct7d = close7d !== null ? ((close7d - entry.price) / entry.price) * 100 : null
+        if (needs7d && (e.returnPct7d === undefined || (!canCommitNull7d && e.returnPct7d === null))) {
+          if (close7d !== null) {
+            e.returnPct7d = ((close7d - entry.price) / entry.price) * 100
+          } else if (canCommitNull7d) {
+            e.returnPct7d = null  // 영구 미확정 sentinel
+          }
+          // else: 아직 commit 기준 미달 → undefined 유지, 다음 run에서 재시도
         }
-        if (needs30d && e.returnPct30d === undefined) {
-          e.returnPct30d = close30d !== null ? ((close30d - entry.price) / entry.price) * 100 : null
+        if (needs30d && (e.returnPct30d === undefined || (!canCommitNull30d && e.returnPct30d === null))) {
+          if (close30d !== null) {
+            e.returnPct30d = ((close30d - entry.price) / entry.price) * 100
+          } else if (canCommitNull30d) {
+            e.returnPct30d = null
+          }
         }
-        if (needs90d && e.returnPct90d === undefined) {
-          e.returnPct90d = close90d !== null ? ((close90d - entry.price) / entry.price) * 100 : null
+        if (needs90d && (e.returnPct90d === undefined || (!canCommitNull90d && e.returnPct90d === null))) {
+          if (close90d !== null) {
+            e.returnPct90d = ((close90d - entry.price) / entry.price) * 100
+          } else if (canCommitNull90d) {
+            e.returnPct90d = null
+          }
         }
       } catch (err) {
         console.error(`[returnTracker] skipping ${entry.ticker} on ${dates[i]}:`, err)
