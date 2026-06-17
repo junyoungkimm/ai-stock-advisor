@@ -32,6 +32,9 @@ export interface HistoryEntry {
   confidence: number
   action: 'BUY'
   reason: string
+  returnPct7d?: number   // +7 거래일 후 수익률 (Half Kelly용)
+  returnPct30d?: number  // +30 달력일 후 수익률 (표시용)
+  returnPct90d?: number  // +90 달력일 후 수익률 (표시용)
 }
 
 export type StreamEvent =
@@ -61,7 +64,12 @@ async function loadHistory(): Promise<HistoryRecord[]> {
     const entries = await redis.get<HistoryEntry[]>(historyKey(dateStr))
     if (entries) {
       for (const e of entries) {
-        records.push({ ticker: e.ticker, price: e.price, confidence: e.confidence })
+        records.push({
+          ticker: e.ticker,
+          price: e.price,
+          confidence: e.confidence,
+          returnPct: e.returnPct7d,  // undefined이면 Half Kelly 계산에서 제외
+        })
       }
     }
   }
