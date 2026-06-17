@@ -59,8 +59,20 @@ export async function PATCH(req: NextRequest) {
   }
 
   const updates: { targetPrice?: number | null; stopLoss?: number | null } = {}
-  if ('targetPrice' in body) updates.targetPrice = body.targetPrice ?? null
-  if ('stopLoss' in body) updates.stopLoss = body.stopLoss ?? null
+  if ('targetPrice' in body) {
+    const v = body.targetPrice
+    if (v !== null && (typeof v !== 'number' || isNaN(v) || v <= 0)) {
+      return NextResponse.json({ error: 'targetPrice must be a positive number' }, { status: 400 })
+    }
+    updates.targetPrice = v ?? null
+  }
+  if ('stopLoss' in body) {
+    const v = body.stopLoss
+    if (v !== null && (typeof v !== 'number' || isNaN(v) || v <= 0)) {
+      return NextResponse.json({ error: 'stopLoss must be a positive number' }, { status: 400 })
+    }
+    updates.stopLoss = v ?? null
+  }
 
   try {
     const entry = await patchEntry(ticker, updates)
