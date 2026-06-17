@@ -37,6 +37,10 @@ export default function PortfolioPage() {
   const [analysisResults, setAnalysisResults] = useState<SellAnalysisItem[] | null>(null)
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const removingRef = useRef<Set<string>>(new Set())
+  const deletingRef = useRef<Set<string>>(new Set())
+  const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => () => { abortRef.current?.abort() }, [])
 
   useEffect(() => {
     fetch('/api/portfolio')
@@ -110,16 +114,29 @@ export default function PortfolioPage() {
   }
 
   async function handleDelete(tickerStr: string) {
-    const res = await fetch(`/api/portfolio?ticker=${tickerStr}`, { method: 'DELETE' })
-    if (res.ok) {
-      setEntries(prev => prev.filter(e => e.ticker !== tickerStr))
-      setAnalysisResults(prev => prev ? prev.filter(r => r.ticker !== tickerStr) : null)
+    if (deletingRef.current.has(tickerStr)) return
+    deletingRef.current.add(tickerStr)
+    try {
+      const res = await fetch(`/api/portfolio?ticker=${tickerStr}`, { method: 'DELETE' })
+      if (res.ok) {
+        setEntries(prev => prev.filter(e => e.ticker !== tickerStr))
+        setAnalysisResults(prev => prev ? prev.filter(r => r.ticker !== tickerStr) : null)
+      }
+    } finally {
+      deletingRef.current.delete(tickerStr)
     }
   }
 
   async function handlePatch(tickerStr: string) {
     const edit = editMap[tickerStr]
     if (!edit) return
+
+    // Dirty check: compare against persisted entry
+    const existing = entries.find(e => e.ticker === tickerStr)
+    const existingTarget = existing?.targetPrice?.toString() ?? ''
+    const existingStop = existing?.stopLoss?.toString() ?? ''
+    if (edit.targetPrice === existingTarget && edit.stopLoss === existingStop) return
+
     const res = await fetch('/api/portfolio', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -143,7 +160,8 @@ export default function PortfolioPage() {
     setAnalysisError(null)
 
     try {
-      const res = await fetch('/api/sell-analyze')
+      abortRef.current = new AbortController()
+      const res = await fetch('/api/sell-analyze', { signal: abortRef.current.signal })
       if (!res.body) throw new Error('No stream body')
       const reader = res.body.getReader()
       const dec = new TextDecoder()
@@ -168,6 +186,7 @@ export default function PortfolioPage() {
         }
       }
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return
       setAnalysisError(String(err))
     } finally {
       setAnalyzing(false)
