@@ -1,12 +1,14 @@
 jest.mock('@/lib/portfolio', () => ({ getPortfolio: jest.fn() }))
 jest.mock('@/lib/market', () => ({ getMarketDataCached: jest.fn() }))
 jest.mock('@/lib/finnhub', () => ({
-  finnhubQuote: jest.fn(),
-  finnhubCandle: jest.fn(),
   finnhubNews: jest.fn(),
   sleep: jest.fn().mockResolvedValue(undefined),
 }))
 jest.mock('@/lib/gemini', () => ({ getGeminiSellAnalysis: jest.fn() }))
+jest.mock('yahoo-finance2', () => ({
+  __esModule: true,
+  default: jest.fn(),
+}))
 
 import { checkAlerts, buildSellPrompt, parseSellResponse } from '@/lib/sellAnalyze'
 import type { SellPromptEntry } from '@/lib/portfolioTypes'
@@ -179,8 +181,9 @@ describe('parseSellResponse', () => {
 import { runSellAnalysisPipeline } from '@/lib/sellAnalyze'
 import { getPortfolio } from '@/lib/portfolio'
 import { getMarketDataCached } from '@/lib/market'
-import { finnhubQuote, finnhubCandle, finnhubNews } from '@/lib/finnhub'
+import { finnhubNews } from '@/lib/finnhub'
 import { getGeminiSellAnalysis } from '@/lib/gemini'
+import YahooFinance from 'yahoo-finance2'
 import type { PortfolioEntry, SellStreamEvent } from '@/lib/portfolioTypes'
 
 function makePortfolioEntry(overrides: Partial<PortfolioEntry> = {}): PortfolioEntry {
@@ -194,24 +197,37 @@ function makePortfolioEntry(overrides: Partial<PortfolioEntry> = {}): PortfolioE
   }
 }
 
-function makeCandle() {
-  return {
-    s: 'ok' as const,
-    c: Array.from({ length: 100 }, (_, i) => 150 + i * 0.5),
-    h: Array.from({ length: 100 }, () => 200),
-    l: Array.from({ length: 100 }, () => 100),
-    o: Array.from({ length: 100 }, () => 150),
-    t: Array.from({ length: 100 }, (_, i) => 1700000000 + i * 86400),
-    v: Array.from({ length: 100 }, () => 1_000_000),
-  }
+function makeHistory(length = 100) {
+  return Array.from({ length }, (_, i) => ({
+    date: new Date(2024, 0, i + 1),
+    open: 150,
+    high: 200,
+    low: 100,
+    close: 150 + i * 0.5,
+    volume: 1_000_000,
+    adjClose: 150 + i * 0.5,
+  }))
+}
+
+function setupYfMocks(overrides: { quoteFail?: boolean; histFail?: boolean } = {}) {
+  const mockQuote = overrides.quoteFail
+    ? jest.fn().mockRejectedValue(new Error('rate limit'))
+    : jest.fn().mockResolvedValue([{ regularMarketPrice: 182.5 }])
+  const mockHistorical = overrides.histFail
+    ? jest.fn().mockRejectedValue(new Error('429'))
+    : jest.fn().mockResolvedValue(makeHistory())
+  ;(YahooFinance as jest.MockedClass<typeof YahooFinance>).mockImplementation(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    () => ({ quote: mockQuote, historical: mockHistorical }) as any
+  )
+  return { mockQuote, mockHistorical }
 }
 
 describe('runSellAnalysisPipeline', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     ;(getMarketDataCached as jest.Mock).mockResolvedValue(makeMarket())
-    ;(finnhubQuote as jest.Mock).mockResolvedValue({ c: 182.5, h: 185, l: 180, o: 181, pc: 179 })
-    ;(finnhubCandle as jest.Mock).mockResolvedValue(makeCandle())
+    setupYfMocks()
     ;(finnhubNews as jest.Mock).mockResolvedValue([
       { headline: 'Apple news', datetime: 0, source: 'Reuters' },
     ])
@@ -253,14 +269,18 @@ describe('runSellAnalysisPipeline', () => {
     expect(resultEvent?.data[0].alertTriggered).toBe('target')
   })
 
-  it('skips ticker when finnhubQuote fails, continues with other tickers', async () => {
+  it('skips ticker when yf.quote fails, continues with other tickers', async () => {
     ;(getPortfolio as jest.Mock).mockResolvedValue([
       makePortfolioEntry({ ticker: 'FAIL' }),
       makePortfolioEntry({ ticker: 'OK' }),
     ])
-    ;(finnhubQuote as jest.Mock)
+    const mockQuote = jest.fn()
       .mockRejectedValueOnce(new Error('rate limit'))
-      .mockResolvedValueOnce({ c: 182.5, h: 185, l: 180, o: 181, pc: 179 })
+      .mockResolvedValueOnce([{ regularMarketPrice: 182.5 }])
+    ;(YahooFinance as jest.MockedClass<typeof YahooFinance>).mockImplementation(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      () => ({ quote: mockQuote, historical: jest.fn().mockResolvedValue(makeHistory()) }) as any
+    )
     ;(getGeminiSellAnalysis as jest.Mock).mockResolvedValue({
       results: [{ ticker: 'OK', action: 'HOLD', reason: '모멘텀 유지' }],
     })
@@ -273,9 +293,9 @@ describe('runSellAnalysisPipeline', () => {
     expect(resultEvent?.data.find(r => r.ticker === 'OK')).toBeDefined()
   })
 
-  it('sets rsi/macdSignal/bbPosition to null when finnhubCandle fails', async () => {
+  it('sets rsi/macdSignal/bbPosition to null when yf.historical fails', async () => {
     ;(getPortfolio as jest.Mock).mockResolvedValue([makePortfolioEntry()])
-    ;(finnhubCandle as jest.Mock).mockRejectedValue(new Error('429'))
+    setupYfMocks({ histFail: true })
     const events: SellStreamEvent[] = []
     await runSellAnalysisPipeline(e => events.push(e))
     const resultEvent = events.find(e => e.type === 'result') as Extract<SellStreamEvent, { type: 'result' }> | undefined
@@ -299,7 +319,6 @@ describe('runSellAnalysisPipeline', () => {
       makePortfolioEntry({ ticker: 'HOLD1' }),
       makePortfolioEntry({ ticker: 'SELL1' }),
     ])
-    ;(finnhubQuote as jest.Mock).mockResolvedValue({ c: 182.5, h: 185, l: 180, o: 181, pc: 179 })
     ;(getGeminiSellAnalysis as jest.Mock).mockResolvedValue({
       results: [
         { ticker: 'HOLD1', action: 'HOLD', reason: '홀드' },

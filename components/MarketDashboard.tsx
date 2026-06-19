@@ -1,7 +1,11 @@
+'use client'
 // components/MarketDashboard.tsx
+import { useEffect, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import type { MarketData } from '@/lib/market'
+
+const POLL_INTERVAL_MS = 5 * 60 * 1000 // 5 minutes
 
 interface Props {
   data: MarketData
@@ -38,7 +42,27 @@ function pct(n: number): string {
   return `${n >= 0 ? '+' : ''}${fmt(n)}%`
 }
 
-export default function MarketDashboard({ data, marketOpen }: Props) {
+export default function MarketDashboard({ data: initialData, marketOpen: initialMarketOpen }: Props) {
+  const [data, setData] = useState(initialData)
+  const [marketOpen, setMarketOpen] = useState(initialMarketOpen)
+
+  useEffect(() => {
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/market')
+        if (!res.ok) return
+        const json = await res.json() as { data: MarketData; marketOpen: boolean }
+        setData(json.data)
+        setMarketOpen(json.marketOpen)
+      } catch {
+        // silent fail — stale data is fine
+      }
+    }
+
+    const id = setInterval(poll, POLL_INTERVAL_MS)
+    return () => clearInterval(id)
+  }, [])
+
   return (
     <div className="space-y-3">
       {/* Market closed banner */}

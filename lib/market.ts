@@ -1,7 +1,7 @@
 // lib/market.ts
 import YahooFinance from 'yahoo-finance2'
 import redis from '@/lib/redis'
-import { getNYDate } from '@/lib/date'
+import { getNYDate, isMarketOpen } from '@/lib/date'
 
 export const SECTOR_ETFS = [
   'XLK', 'XLV', 'XLF', 'XLE', 'XLI',
@@ -39,9 +39,9 @@ export function getVixLabel(vix: number): string {
 }
 
 export function buildVixInstruction(vix: number): string {
-  if (vix < 20) return '일반 전략: 성장주/모멘텀주 중심으로 추천하라'
-  if (vix < 30) return '변동성 주의 구간: 리스크 관리를 강화하고 방어적 종목도 고려하라'
-  if (vix < 40) return '고변동성 위험 구간: 방어주(XLU/XLV/XLP 섹터) 종목을 추천 목록 절반 이상 포함하라'
+  if (vix < 20) return '일반 전략: 성장주/모멘텀주 중심으로 추천하라. Fear&Greed가 낮더라도 펀더멘털이 견고하고 기술적으로 반등 가능성이 있는 종목은 적극 추천하라'
+  if (vix < 30) return '변동성 주의 구간: 리스크 관리를 강화하되, 과매도된 우량주는 역추세 매수 기회로 판단하라'
+  if (vix < 40) return '고변동성 위험 구간: 방어주(XLU/XLV/XLP 섹터) 종목을 추천 목록 절반 이상 포함하라. 단, 시가총액 $50B 이상 대형주 중 RSI 30 이하 과매도 종목은 역추세 매수 기회로 추천하라'
   return '극단적 공포 구간: 시가총액 $100B 이상 우량 대형주 역추세 매수 기회 위주로 추천하라'
 }
 
@@ -156,12 +156,16 @@ export async function fetchMarketData(): Promise<MarketData> {
 }
 
 export async function getMarketDataCached(): Promise<MarketData> {
-  const cacheKey = `cache:market:${getNYDate()}`
+  const open = isMarketOpen()
+  const ttl = open ? 60 * 5 : 60 * 30 // 5min during market hours, 30min after close
+  const cacheKey = open
+    ? `cache:market:${getNYDate()}:${Math.floor(Date.now() / (ttl * 1000))}`
+    : `cache:market:${getNYDate()}`
 
   const cached = await redis.get<MarketData>(cacheKey)
   if (cached) return cached
 
   const data = await fetchMarketData()
-  await redis.set(cacheKey, data, { ex: 60 * 30 }) // 30 min TTL
+  await redis.set(cacheKey, data, { ex: ttl })
   return data
 }

@@ -80,12 +80,12 @@ describe('fetchHistoryForTicker', () => {
     await expect(fetchHistoryForTicker('AAPL', '2026-01-01')).rejects.toThrow('network error')
   })
 
-  it('calls yf.historical with period1=fromDate and period2=fromDate+135days', async () => {
+  it('calls yf.historical with period1=fromDate and period2=fromDate+150days', async () => {
     mockHistorical.mockResolvedValue([])
     await fetchHistoryForTicker('AAPL', '2026-01-01')
     expect(mockHistorical).toHaveBeenCalledWith('AAPL', {
       period1: '2026-01-01',
-      period2: '2026-05-16', // 2026-01-01 + 135 days
+      period2: '2026-05-31', // 2026-01-01 + 150 days
       interval: '1d',
     })
   })

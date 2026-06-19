@@ -76,7 +76,7 @@ export function calcBollingerBands(
 
   const slice = closes.slice(-period)
   const middle = slice.reduce((a, b) => a + b, 0) / period
-  const variance = slice.reduce((a, b) => a + (b - middle) ** 2, 0) / period
+  const variance = slice.reduce((a, b) => a + (b - middle) ** 2, 0) / (period - 1)
   const sd = Math.sqrt(variance)
   return { upper: middle + stdDev * sd, middle, lower: middle - stdDev * sd }
 }
@@ -112,7 +112,9 @@ export function calcOBV(
   const recent = obv[obv.length - 1]
   const past = obv[obv.length - 6]
   const delta = recent - past
-  const baseline = Math.abs(past) || 1
+  // Use avg absolute OBV value over the window to avoid near-zero baseline issues
+  const window = obv.slice(-6)
+  const baseline = window.reduce((s, v) => s + Math.abs(v), 0) / window.length || 1
   if (delta > baseline * 0.02) return 'rising'
   if (delta < -baseline * 0.02) return 'falling'
   return 'neutral'

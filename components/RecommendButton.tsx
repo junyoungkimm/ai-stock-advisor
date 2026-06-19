@@ -17,7 +17,7 @@ export default function RecommendButton() {
     return () => { esRef.current?.close() }
   }, [])
 
-  function runAnalysis() {
+  function runAnalysis(force = false) {
     if (loading) return
 
     setLoading(true)
@@ -26,7 +26,8 @@ export default function RecommendButton() {
     setCached(false)
     setProgressStep('연결 중...')
 
-    const es = new EventSource('/api/recommend')
+    const url = force ? '/api/recommend?force=true' : '/api/recommend'
+    const es = new EventSource(url)
     esRef.current = es
 
     es.onmessage = (e: MessageEvent) => {
@@ -69,14 +70,26 @@ export default function RecommendButton() {
 
   return (
     <div className="space-y-3">
-      <Button
-        onClick={runAnalysis}
-        disabled={loading}
-        className="w-full"
-        size="lg"
-      >
-        {loading ? `${progressStep}` : '📈 분석 실행'}
-      </Button>
+      <div className="flex gap-2">
+        <Button
+          onClick={() => runAnalysis(false)}
+          disabled={loading}
+          className="flex-1"
+          size="lg"
+        >
+          {loading ? `${progressStep}` : '📈 분석 실행'}
+        </Button>
+        {result && !loading && (
+          <Button
+            onClick={() => runAnalysis(true)}
+            disabled={loading}
+            variant="outline"
+            size="lg"
+          >
+            재분석
+          </Button>
+        )}
+      </div>
 
       <RecommendationList
         result={result}

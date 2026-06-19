@@ -116,7 +116,7 @@ ${candidateSections}
 
 위 데이터를 종합하여 아래 JSON 형식으로만 응답하세요:
 {"recommendations": [{"ticker": "AAPL", "action": "BUY", "reason": "...", "confidence": 8, "sector": "Technology", "earnings_warning": false}]}
-섹터당 최대 3개, 총 10개 이내로 제한하세요.`
+규칙: 후보 종목이 있으면 반드시 최소 1개 이상 추천하세요. 후보가 여러 개라면 가능한 한 많이 추천하되 섹터당 최대 3개, 총 10개 이내로 제한하세요. confidence 6 이상이면 추천 대상입니다.`
 }
 
 export async function getGeminiRecommendations(

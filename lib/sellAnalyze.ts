@@ -1,6 +1,7 @@
+import YahooFinance from 'yahoo-finance2'
 import { getPortfolio } from '@/lib/portfolio'
 import { getMarketDataCached } from '@/lib/market'
-import { finnhubQuote, finnhubCandle, finnhubNews, sleep } from '@/lib/finnhub'
+import { finnhubNews, sleep } from '@/lib/finnhub'
 import { getGeminiSellAnalysis } from '@/lib/gemini'
 import { calcRSI, calcMACD, calcBollingerBands } from '@/lib/indicators'
 import { getNYDate } from '@/lib/date'
@@ -79,6 +80,8 @@ ${entryBlocks}
 
 [지시]
 - 반드시 입력된 ${entries.length}개 티커 모두에 대해 결과를 반환하라.
+- 보유기간이 90일 이상이고 수익률이 +5% 미만이면 기회비용을 고려해 SELL을 적극 검토하라.
+- 보유기간이 60일 이상이고 수익률이 0% 미만이면 손절 여부를 우선 판단하라.
 - JSON 외 다른 텍스트 없이 아래 형식만 출력하라.
 
 [출력 형식]
@@ -123,40 +126,44 @@ export async function runSellAnalysisPipeline(
   const promptEntries: SellPromptEntry[] = []
   const alertEvents: { ticker: string; kind: 'target' | 'stopLoss' }[] = []
 
+  const yf = new YahooFinance()
+  const period1 = (() => { const d = new Date(); d.setFullYear(d.getFullYear() - 2); return d.toISOString().slice(0, 10) })()
+  const period2 = new Date().toISOString().slice(0, 10)
+
   for (const entry of entries) {
     emit({ type: 'progress', step: `${entry.ticker} 데이터 수집 중` })
 
-    // 1. finnhubQuote — 실패 시 해당 티커 제외 (returnPct 계산 불가)
+    // 1. Yahoo Finance quote — 실패 시 해당 티커 제외 (returnPct 계산 불가)
     let currentPrice: number
     try {
-      const q = await finnhubQuote(entry.ticker)
-      currentPrice = q.c
-      await sleep(1000)
+      const quotes = await yf.quote([entry.ticker])
+      const q = Array.isArray(quotes) ? quotes[0] : quotes
+      const price = (q as Record<string, unknown>)?.regularMarketPrice
+      if (typeof price !== 'number') throw new Error('no price')
+      currentPrice = price
     } catch (err) {
       console.error(`[sellAnalyze] skipping ${entry.ticker} on quote failure:`, err)
-      await sleep(1000)
       continue
     }
 
-    // 2. finnhubCandle — 실패 시 null indicators
+    // 2. Yahoo Finance historical — 실패 시 null indicators
     let rsi: number | null = null
     let macdSignal: 'bullish' | 'bearish' | null = null
     let bbPosition: 'upper' | 'middle' | 'lower' | null = null
     try {
-      const candle = await finnhubCandle(entry.ticker, 400)
-      await sleep(1000)
-      if (candle.s !== 'no_data' && candle.c.length > 0) {
-        rsi = calcRSI(candle.c)
-        const { histogram } = calcMACD(candle.c)
+      const history = await yf.historical(entry.ticker, { period1, period2, interval: '1d' })
+      const closes = history.map(r => r.close).filter((v): v is number => v != null)
+      if (closes.length >= 15) {
+        rsi = calcRSI(closes)
+        const { histogram } = calcMACD(closes)
         macdSignal = histogram > 0 ? 'bullish' : 'bearish'
-        const bb = calcBollingerBands(candle.c)
+        const bb = calcBollingerBands(closes)
         bbPosition =
           currentPrice > bb.upper ? 'upper' :
           currentPrice < bb.lower ? 'lower' : 'middle'
       }
     } catch (err) {
-      console.error(`[sellAnalyze] candle error for ${entry.ticker}:`, err)
-      await sleep(1000)
+      console.error(`[sellAnalyze] history error for ${entry.ticker}:`, err)
     }
 
     // 3. finnhubNews — 실패 시 빈 배열

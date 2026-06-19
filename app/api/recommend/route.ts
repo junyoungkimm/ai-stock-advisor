@@ -1,9 +1,11 @@
 // app/api/recommend/route.ts
+import { type NextRequest } from 'next/server'
 import { runRecommendPipeline, type StreamEvent } from '@/lib/recommend'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const force = req.nextUrl.searchParams.get('force') === 'true'
   const encoder = new TextEncoder()
 
   const stream = new ReadableStream({
@@ -13,7 +15,7 @@ export async function GET() {
       }
 
       try {
-        await runRecommendPipeline(emit)
+        await runRecommendPipeline(emit, force)
       } catch (err) {
         emit({ type: 'error', message: String(err) })
       } finally {

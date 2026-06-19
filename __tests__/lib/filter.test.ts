@@ -66,16 +66,17 @@ describe('runBatchFilter', () => {
     expect(await runBatchFilter()).toHaveLength(0)
   })
 
-  it('rejects tickers with volume < 2x 3-month average', async () => {
+  it('includes tickers via last-resort (no volume filter) when both thresholds find < MIN_CANDIDATES', async () => {
+    // 1.1x — below both 1.5x and 1.2x, but last resort (0x) picks it up
     setupMockQuote([
-      makeQuote({ regularMarketVolume: 1_400_000, averageDailyVolume3Month: 1_000_000 }),
+      makeQuote({ regularMarketVolume: 1_100_000, averageDailyVolume3Month: 1_000_000 }),
     ])
-    expect(await runBatchFilter()).toHaveLength(0)
+    expect(await runBatchFilter()).toHaveLength(1)
   })
 
   it('rejects tickers within 10% of 52-week low', async () => {
     setupMockQuote([
-      makeQuote({ regularMarketPrice: 100, fiftyTwoWeekLow: 95 }), // only +5.3% above low
+      makeQuote({ regularMarketPrice: 100, fiftyTwoWeekLow: 97 }), // only +3.1% above low
     ])
     expect(await runBatchFilter()).toHaveLength(0)
   })
@@ -95,10 +96,10 @@ describe('runBatchFilter', () => {
     }
   })
 
-  it('falls back to 1.5x volume threshold when 2x finds nothing', async () => {
-    // 1.8x volume — passes 1.5x but not 2x
+  it('falls back to 1.2x volume threshold when 1.5x finds nothing', async () => {
+    // 1.3x volume — passes 1.2x but not 1.5x
     setupMockQuote([
-      makeQuote({ regularMarketVolume: 1_800_000, averageDailyVolume3Month: 1_000_000 }),
+      makeQuote({ regularMarketVolume: 1_300_000, averageDailyVolume3Month: 1_000_000 }),
     ])
     const result = await runBatchFilter()
     expect(result.length).toBe(1)

@@ -19,8 +19,10 @@ function addDays(dateStr: string, days: number): string {
 }
 
 function daysSince(dateStr: string): number {
+  // Use NY date for both sides so elapsed days match calendar days in NY timezone
   const from = new Date(dateStr).getTime()
-  return Math.floor((Date.now() - from) / (1000 * 60 * 60 * 24))
+  const to = new Date(getNYDate()).getTime()
+  return Math.floor((to - from) / (1000 * 60 * 60 * 24))
 }
 
 export async function fetchHistoryForTicker(
@@ -28,7 +30,7 @@ export async function fetchHistoryForTicker(
   fromDate: string  // YYYY-MM-DD (추천일, index 0 = 추천 당일 종가)
 ): Promise<{ close7d: number | null; close30d: number | null; close90d: number | null }> {
   const yf = new YahooFinance()
-  const period2 = addDays(fromDate, 135)
+  const period2 = addDays(fromDate, 150) // 90 거래일 ≈ 128 달력일 + 여유 22일
   const rows = await yf.historical(ticker, { period1: fromDate, period2, interval: '1d' })
   return {
     close7d: rows[7]?.close ?? null,

@@ -188,13 +188,23 @@ export async function collectCandidates(
       const period1 = (() => { const d = new Date(); d.setFullYear(d.getFullYear() - 2); return d.toISOString().slice(0, 10) })()
       const period2 = new Date().toISOString().slice(0, 10)
       const history = await yf.historical(candidate.ticker, { period1, period2, interval: '1d' })
-      const closes = history.map(r => r.close).filter((v): v is number => v != null)
-      const highs = history.map(r => r.high).filter((v): v is number => v != null)
-      const lows = history.map(r => r.low).filter((v): v is number => v != null)
-      const volumes = history.map(r => r.volume).filter((v): v is number => v != null)
+      // Filter to rows with complete OHLCV to keep arrays aligned
+      const aligned = history.filter(
+        r => r.close != null && r.high != null && r.low != null && r.volume != null
+      )
+      const closes = aligned.map(r => r.close as number)
+      const highs = aligned.map(r => r.high as number)
+      const lows = aligned.map(r => r.low as number)
+      const volumes = aligned.map(r => r.volume as number)
 
-      const news = await finnhubNews(candidate.ticker, 7)
-      await sleep(1000)
+      let news: Awaited<ReturnType<typeof finnhubNews>> = []
+      try {
+        news = await finnhubNews(candidate.ticker, 7)
+        await sleep(1000)
+      } catch (err) {
+        console.error(`[collectCandidates] news failed for ${candidate.ticker}:`, err)
+        await sleep(1000)
+      }
 
       let technicals: TechnicalData
       if (closes.length >= 15) {
@@ -209,14 +219,20 @@ export async function collectCandidates(
         }
       }
 
-      const summary = await yf.quoteSummary(candidate.ticker, {
-        modules: [
-          'financialData', 'defaultKeyStatistics', 'summaryDetail',
-          'earningsHistory', 'earningsTrend', 'recommendationTrend',
-          'insiderTransactions', 'institutionOwnership', 'calendarEvents',
-        ],
-      })
-      await sleep(1000)
+      let summary: Awaited<ReturnType<typeof yf.quoteSummary>> | null = null
+      try {
+        summary = await yf.quoteSummary(candidate.ticker, {
+          modules: [
+            'financialData', 'defaultKeyStatistics', 'summaryDetail',
+            'earningsHistory', 'earningsTrend', 'recommendationTrend',
+            'insiderTransactions', 'institutionOwnership', 'calendarEvents',
+          ],
+        })
+        await sleep(1000)
+      } catch (err) {
+        console.error(`[collectCandidates] quoteSummary failed for ${candidate.ticker}:`, err)
+        await sleep(1000)
+      }
 
       const fundamentals = extractFundamentals(summary, candidate.marketCap)
       const newsHeadlines = news.map(n => n.headline).slice(0, 5)

@@ -82,15 +82,20 @@ async function loadHistory(): Promise<HistoryRecord[]> {
 // ─── Main Pipeline ───────────────────────────────────────────────────────────
 
 export async function runRecommendPipeline(
-  emit: (event: StreamEvent) => void
+  emit: (event: StreamEvent) => void,
+  force = false
 ): Promise<void> {
   const todayNY = getNYDate()
 
-  // 1. Check cache
-  const cached = await redis.get<RecommendationResult>(cacheKey(todayNY))
-  if (cached) {
-    emit({ type: 'cached', data: cached })
-    return
+  // 1. Check cache (skip when force=true)
+  if (!force) {
+    const cached = await redis.get<RecommendationResult>(cacheKey(todayNY))
+    if (cached) {
+      emit({ type: 'cached', data: cached })
+      return
+    }
+  } else {
+    await redis.del(cacheKey(todayNY))
   }
 
   // 2. 수익률 갱신 (캐시 미스일 때만)
@@ -112,6 +117,7 @@ export async function runRecommendPipeline(
   // 5. Stage 2: deep data collection
   emit({ type: 'progress', step: `${filterCandidates.length}개 종목 상세 분석 중` })
   const candidates = await collectCandidates(filterCandidates)
+  console.log(`[recommend] filter: ${filterCandidates.length} → collectCandidates: ${candidates.length}`)
 
   if (candidates.length === 0) {
     emit({ type: 'no_candidates' })
@@ -127,23 +133,25 @@ export async function runRecommendPipeline(
 
   const candidateMap = new Map(candidates.map(c => [c.ticker, c]))
 
-  const items: RecommendItem[] = geminiOutput.recommendations.map(rec => {
-    const candidate = candidateMap.get(rec.ticker)
-    const positionSizePct = calcPositionSize(rec.confidence, historyRecords)
+  const items: RecommendItem[] = geminiOutput.recommendations
+    .filter(rec => candidateMap.has(rec.ticker)) // reject hallucinated tickers
+    .map(rec => {
+      const candidate = candidateMap.get(rec.ticker)!
+      const positionSizePct = calcPositionSize(rec.confidence, historyRecords)
 
-    return {
-      ticker: rec.ticker,
-      shortName: candidate?.shortName ?? rec.ticker,
-      currentPrice: candidate?.currentPrice ?? 0,
-      action: 'BUY',
-      reason: rec.reason,
-      confidence: rec.confidence,
-      sector: rec.sector,
-      earningsWarning: rec.earnings_warning,
-      volumeSurge: (candidate?.volumeRatio ?? 0) >= 2,
-      positionSizePct,
-    }
-  })
+      return {
+        ticker: rec.ticker,
+        shortName: candidate.shortName,
+        currentPrice: candidate.currentPrice,
+        action: 'BUY',
+        reason: rec.reason,
+        confidence: rec.confidence,
+        sector: rec.sector,
+        earningsWarning: rec.earnings_warning,
+        volumeSurge: candidate.volumeRatio >= 2,
+        positionSizePct,
+      }
+    })
 
   const result: RecommendationResult = {
     items,

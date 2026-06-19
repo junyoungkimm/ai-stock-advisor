@@ -1,52 +1,55 @@
-// proxy.ts
+import { NextRequest, NextResponse } from 'next/server'
 import { Redis } from '@upstash/redis'
-import { NextResponse } from 'next/server'
-import type { NextRequest } from 'next/server'
 
-async function isValidSession(token: string | undefined): Promise<boolean> {
-  if (!token || !process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
-    return false
-  }
-  const redis = new Redis({
-    url: process.env.UPSTASH_REDIS_REST_URL,
-    token: process.env.UPSTASH_REDIS_REST_TOKEN,
-  })
-  const exists = await redis.exists(`session:${token}`)
-  return exists === 1
-}
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_URL!,
+  token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+})
+
+const PUBLIC_PATHS = ['/login', '/api/auth']
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
-  // These routes never need Redis — pass through immediately
-  const skipAuth =
-    pathname.startsWith('/api/auth') ||
+  const isPublic =
+    PUBLIC_PATHS.some(p => pathname === p || pathname.startsWith(p + '/')) ||
     pathname.startsWith('/_next') ||
-    pathname === '/favicon.ico' ||
-    pathname === '/robots.txt' ||
-    pathname === '/sitemap.xml' ||
-    /\.(svg|png|jpg|jpeg|gif|ico|webp|woff|woff2|ttf|eot|css|js|map)$/.test(pathname)
+    pathname.startsWith('/favicon')
 
-  if (skipAuth) return NextResponse.next()
+  const token = request.cookies.get('session')?.value
 
-  // All other routes need session validation
-  const sessionToken = request.cookies.get('session')?.value
-  const valid = await isValidSession(sessionToken)
-
-  if (pathname === '/login') {
-    // Redirect authenticated users away from login
-    if (valid) return NextResponse.redirect(new URL('/', request.url))
-    return NextResponse.next()
+  if (!isPublic) {
+    if (!token) {
+      return NextResponse.redirect(new URL('/login', request.url))
+    }
+    try {
+      const valid = await redis.get(`session:${token}`)
+      if (!valid) {
+        const res = NextResponse.redirect(new URL('/login', request.url))
+        res.cookies.delete('session')
+        return res
+      }
+    } catch (err) {
+      console.error('[proxy] Redis error:', err)
+      return NextResponse.redirect(new URL('/login', request.url))
+    }
   }
 
-  // Protected routes — require valid session
-  if (!valid) {
-    return NextResponse.redirect(new URL('/login', request.url))
+  // Already logged in → redirect away from login page
+  if (token && pathname === '/login') {
+    try {
+      const valid = await redis.get(`session:${token}`)
+      if (valid) {
+        return NextResponse.redirect(new URL('/', request.url))
+      }
+    } catch {
+      // Redis error: allow login page to render
+    }
   }
 
   return NextResponse.next()
 }
 
-export const config = {
+export const proxyConfig = {
   matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 }

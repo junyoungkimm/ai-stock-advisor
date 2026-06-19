@@ -45,6 +45,21 @@ export default function PortfolioPage() {
 
   useEffect(() => () => { abortRef.current?.abort() }, [])
 
+  // 장 중 자동 가격 갱신 (2분마다)
+  useEffect(() => {
+    const AUTO_REFRESH_MS = 2 * 60 * 1000
+    const id = setInterval(async () => {
+      try {
+        const res = await fetch('/api/market')
+        if (!res.ok) return
+        const json = await res.json() as { marketOpen: boolean }
+        if (json.marketOpen) refreshPrices()
+      } catch { /* silent */ }
+    }, AUTO_REFRESH_MS)
+    return () => clearInterval(id)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   useEffect(() => {
     fetch('/api/portfolio')
       .then(r => {
@@ -54,6 +69,7 @@ export default function PortfolioPage() {
       .then((data: PortfolioEntry[]) => {
         setEntries(data)
         setEditMap(buildEditMap(data))
+        if (data.length > 0) refreshPrices()
       })
       .catch(() => setLoadError('포트폴리오를 불러오는데 실패했습니다. 페이지를 새로고침해주세요.'))
   }, [])
@@ -166,6 +182,16 @@ export default function PortfolioPage() {
       if (res.ok) {
         const updated = await res.json() as PortfolioEntry
         setEntries(prev => prev.map(e => e.ticker === tickerStr ? updated : e))
+      } else {
+        // Restore previous persisted values on save failure
+        setEditMap(prev => ({
+          ...prev,
+          [tickerStr]: {
+            targetPrice: existing?.targetPrice?.toString() ?? '',
+            stopLoss: existing?.stopLoss?.toString() ?? '',
+          },
+        }))
+        console.error(`[handlePatch] ${tickerStr} save failed: ${res.status}`)
       }
     } catch {
       console.error(`[handlePatch] ${tickerStr} failed`)

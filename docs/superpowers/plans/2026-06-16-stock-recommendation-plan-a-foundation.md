@@ -44,7 +44,7 @@ money_project/
 │   └── market.ts                  fetchMarketData(), getMarketDataCached(), helpers
 ├── data/
 │   └── tickers.json              ~550 tickers: S&P 500 + NASDAQ 100 (JSON string array)
-├── middleware.ts                   Redirects unauthenticated requests to /login
+├── proxy.ts                        Redirects unauthenticated requests to /login
 ├── jest.config.js
 ├── jest.setup.ts
 ├── .env.local                     (not committed to git)
@@ -191,7 +191,7 @@ git commit -m "feat: initialize Next.js 15 project with shadcn/ui and Jest"
 ### Task 2: Authentication
 
 **Files:**
-- Create: `middleware.ts`, `app/login/page.tsx`, `app/api/auth/route.ts`
+- Create: `proxy.ts`, `app/login/page.tsx`, `app/api/auth/route.ts`
 - Create: `__tests__/lib/auth.test.ts`
 
 - [ ] **Step 1: Write failing tests**
@@ -231,14 +231,14 @@ npm test -- --testPathPattern="auth"
 
 Expected: PASS (3 tests — sanity checks)
 
-- [ ] **Step 3: Create middleware.ts**
+- [ ] **Step 3: Create proxy.ts**
 
 ```ts
-// middleware.ts
+// proxy.ts
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
   const session = request.cookies.get('session')
 
@@ -377,7 +377,7 @@ npm run dev
 - [ ] **Step 7: Commit**
 
 ```bash
-git add middleware.ts app/login/page.tsx app/api/auth/route.ts __tests__/lib/auth.test.ts
+git add proxy.ts app/login/page.tsx app/api/auth/route.ts __tests__/lib/auth.test.ts
 git commit -m "feat: add password auth with httpOnly session cookie"
 ```
 
