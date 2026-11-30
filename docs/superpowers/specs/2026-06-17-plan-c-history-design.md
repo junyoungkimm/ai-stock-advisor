@@ -15,7 +15,9 @@ AI 매수 추천 내역을 날짜별로 조회하고, 추천 이후 +7일/+30일
 
 ```
 [/api/recommend 실행 시]
-    └── updateHistoryReturns()   — 파이프라인 시작 전 과거 히스토리 수익률 갱신
+    └── 캐시 확인 (캐시 히트 시 updateHistoryReturns 미실행)
+            ↓ (캐시 미스)
+    updateHistoryReturns()   — 캐시 미스 시에만 과거 히스토리 수익률 갱신
             ↓
     yf.historical() 호출 → returnPct7d/30d/90d 계산 → Redis 저장
             ↓
@@ -35,9 +37,10 @@ AI 매수 추천 내역을 날짜별로 조회하고, 추천 이후 +7일/+30일
 
 ```
 lib/returnTracker.ts                      — 신규: 수익률 계산 + Redis 갱신
-recommend.ts                              — 수정: HistoryEntry 스키마, loadHistory, 파이프라인
-app/api/history/route.ts                  — 신규: 날짜 목록 + 날짜별 항목 조회
-app/history/page.tsx                      — 신규: 서버 컴포넌트
+lib/historyData.ts                        — 신규: Redis 직접 읽기 헬퍼 (server-only)
+lib/recommend.ts                          — 수정: HistoryEntry 스키마, loadHistory, 파이프라인
+app/api/history/route.ts                  — 신규: 날짜 목록 + 날짜별 항목 조회 (historyData 재사용)
+app/history/page.tsx                      — 신규: 서버 컴포넌트 (historyData 직접 호출)
 components/HistoryDateSelector.tsx        — 신규: client, 날짜 드롭다운
 components/HistoryCard.tsx                — 신규: 순수 컴포넌트
 __tests__/lib/returnTracker.test.ts       — 신규
@@ -74,29 +77,33 @@ export interface HistoryEntry {
 ### 핵심 함수
 
 ```ts
-// N 달력일 후 첫 거래일 종가 조회 (yahoo-finance2 historical)
-// period2는 넉넉하게 +120일로 설정해 주말/휴장일 스킵 보장
-export async function fetchCloseAfterDays(
+// 종목 1회 호출로 7d/30d/90d 종가를 모두 반환
+// period2 = fromDate + 120 달력일 (주말/휴장일 여유분 포함)
+// historical() 결과(거래일 배열)에서 각 기간 인덱스 위치의 종가를 추출
+export async function fetchHistoryForTicker(
   ticker: string,
-  fromDate: string,   // YYYY-MM-DD (추천일)
-  calendarDays: number
-): Promise<number | null>
+  fromDate: string   // YYYY-MM-DD (추천일)
+): Promise<{ close7d: number | null; close30d: number | null; close90d: number | null }>
 
-// 과거 90일 히스토리 스캔 → 경과된 항목의 returnPct 갱신 → Redis 저장
+// 과거 200일 히스토리 스캔 → 경과된 항목의 returnPct 갱신 → Redis 저장
+// (returnPct90d 갱신 조건이 +100일이므로 스캔 창을 200일로 설정)
 export async function updateHistoryReturns(): Promise<void>
 ```
 
 ### 수익률 계산 로직
 
-- `fromDate + calendarDays`에 해당하는 날짜 이후 첫 번째 거래일 종가를 `yf.historical()` 결과에서 찾음
+- `fetchHistoryForTicker`는 `yf.historical(ticker, { period1: fromDate, period2: fromDate+120일 })` 단일 호출
+- `period1 = fromDate` — 추천 당일부터 조회 시작 (index 0 = 추천 당일 종가, 매수 기준가)
+- `period2 = fromDate + 120 달력일` — 주말/휴장일 여유분 포함
+- 반환 배열(거래일 오름차순)에서 `arr[7]`(7거래일 후), `arr[30]`, `arr[90]` 종가 추출
+- 인덱스가 배열 범위를 초과하면 해당 필드 `null` (기간 미경과)
 - `returnPct = ((closePrice - entryPrice) / entryPrice) * 100`
-- 7 거래일 경과 판단: `fromDate`로부터 historical 데이터의 인덱스 7 이상
 
 ### 갱신 조건
 
 | 필드 | 갱신 조건 |
 |------|-----------|
-| `returnPct7d` | 추천일 + 10 달력일 경과 (7 거래일 여유분 포함) |
+| `returnPct7d` | 추천일 + 21 달력일 경과 (7 거래일 + 연휴 여유분) |
 | `returnPct30d` | 추천일 + 35 달력일 경과 |
 | `returnPct90d` | 추천일 + 100 달력일 경과 |
 
@@ -120,15 +127,17 @@ records.push({
 
 ### runRecommendPipeline() 변경
 
-파이프라인 시작 전 수익률 갱신 호출:
+캐시 미스 시에만 수익률 갱신 호출 (캐시 히트 시 불필요한 yf 호출 차단):
 
 ```ts
-// 0. 수익률 갱신 (오래된 히스토리 returnPct 채우기)
-await updateHistoryReturns()
-
 // 1. 캐시 확인
 const cached = await redis.get<RecommendationResult>(cacheKey(todayNY))
-...
+if (cached) { emit({ type: 'cached', data: cached }); return }
+
+// 2. 수익률 갱신 (캐시 미스일 때만)
+await updateHistoryReturns()
+
+// 3. 이후 파이프라인 진행 ...
 ```
 
 ---
@@ -140,7 +149,8 @@ GET /api/history?dates=true   → { dates: string[] }  — 추천 이력 있는 
 GET /api/history?date=YYYY-MM-DD → HistoryEntry[]    — 해당 날짜 항목
 ```
 
-- 날짜 목록: 최근 90일 `history:{date}` 키를 스캔해 데이터 있는 날짜만 반환
+- 날짜 목록/항목 조회는 `lib/historyData.ts` 헬퍼를 호출 — route handler와 server component 공유
+- 날짜 목록: `lib/historyData.ts`에서 최근 90일 키를 `redis.mget(...keys)` 배치 호출로 존재 여부 확인 — 데이터 있는 날짜만 반환
 - 결과 없는 날짜는 목록에서 제외
 - 인증은 proxy.ts가 처리하므로 route에서 별도 처리 불필요
 
@@ -148,9 +158,9 @@ GET /api/history?date=YYYY-MM-DD → HistoryEntry[]    — 해당 날짜 항목
 
 ## /history 페이지 흐름
 
-1. `app/history/page.tsx` (서버 컴포넌트) — `/api/history?dates=true` 호출로 날짜 목록 로드
+1. `app/history/page.tsx` (서버 컴포넌트) — `lib/historyData.ts`의 `getHistoryDates()` 직접 호출로 날짜 목록 로드 (HTTP 라운드트립 없음)
 2. URL의 `?date=` 파라미터로 선택된 날짜 감지 (없으면 가장 최근 날짜 기본값)
-3. 선택된 날짜의 항목을 `/api/history?date=...`로 로드
+3. 선택된 날짜의 항목을 `lib/historyData.ts`의 `getHistoryEntries(date)` 직접 호출로 로드
 4. `HistoryDateSelector` (client) — 드롭다운 선택 시 `router.push('/history?date=...')`
 5. `HistoryCard` × N — 각 항목 카드
 
@@ -168,7 +178,7 @@ GET /api/history?date=YYYY-MM-DD → HistoryEntry[]    — 해당 날짜 항목
 
 ### `__tests__/lib/returnTracker.test.ts`
 
-- `fetchCloseAfterDays`: yf.historical mock — 정상 반환, 빈 배열(데이터 없음), 오류 처리
+- `fetchHistoryForTicker`: yf.historical mock — 정상 반환(7d/30d/90d 모두 채워짐), 배열 부족(일부 null), 오류 처리
 - `updateHistoryReturns`: 경과된 항목 갱신, 미경과 항목 스킵, 이미 값 있는 항목 스킵
 
 ### `__tests__/components/HistoryCard.test.tsx`
@@ -179,8 +189,24 @@ GET /api/history?date=YYYY-MM-DD → HistoryEntry[]    — 해당 날짜 항목
 
 ---
 
+## lib/historyData.ts (server-only 헬퍼)
+
+```ts
+// 최근 90일 중 데이터 있는 날짜 목록 반환 (최신순)
+export async function getHistoryDates(): Promise<string[]>
+
+// 특정 날짜의 HistoryEntry 배열 반환
+export async function getHistoryEntries(date: string): Promise<HistoryEntry[]>
+```
+
+- `getHistoryDates()`: 최근 90일 날짜 배열 생성 → `redis.mget(...keys)` 배치 조회 → null 아닌 날짜만 최신순 반환
+- `app/history/page.tsx`(서버 컴포넌트)와 `app/api/history/route.ts` 모두 이 헬퍼를 import해 사용
+
+---
+
 ## 제약사항
 
-- yahoo-finance2 `historical()` 호출은 종목당 1회 — 7d/30d/90d를 단일 요청으로 처리 (period2를 +120일로 설정)
-- `updateHistoryReturns()`는 `/api/recommend` 실행 시에만 트리거 — 별도 스케줄러 없음
+- yahoo-finance2 `historical()` 호출은 종목당 1회 — 7d/30d/90d를 단일 요청으로 처리 (`period1 = fromDate`, `period2 = fromDate + 120일`)
+- `updateHistoryReturns()` 스캔 창 200일 — returnPct90d 갱신 조건 +100일을 커버
+- `updateHistoryReturns()`는 `/api/recommend` 캐시 미스 시에만 트리거 — 별도 스케줄러 없음
 - 히스토리 없는 경우(`dates=[]`) → 페이지에서 "아직 추천 기록이 없습니다" 메시지 표시
