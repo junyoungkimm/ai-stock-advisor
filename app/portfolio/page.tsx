@@ -72,6 +72,7 @@ export default function PortfolioPage() {
         if (data.length > 0) refreshPrices()
       })
       .catch(() => setLoadError('포트폴리오를 불러오는데 실패했습니다. 페이지를 새로고침해주세요.'))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   function buildEditMap(data: PortfolioEntry[]) {
@@ -216,7 +217,6 @@ export default function PortfolioPage() {
       const dec = new TextDecoder()
       let buf = ''
 
-      // eslint-disable-next-line no-constant-condition
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
